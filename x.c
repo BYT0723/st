@@ -793,7 +793,8 @@ void cresize(int width, int height) {
 typedef struct {
   int used;
   int w, h;
-  int col, row;
+  int col;
+  Line line;
   uint32_t *pix;
   Pixmap pm;
   Picture pic;
@@ -1110,7 +1111,20 @@ static int sixel_upload(SixelImage *im) {
   return 1;
 }
 
-int xsixel_dcs(const char *s, size_t len, int col, int row, int screen) {
+static void sixel_free_image(SixelImage *im) {
+  if (!im->used)
+    return;
+  if (xw.dpy) {
+    if (im->pic)
+      XRenderFreePicture(xw.dpy, im->pic);
+    if (im->pm)
+      XFreePixmap(xw.dpy, im->pm);
+  }
+  free(im->pix);
+  memset(im, 0, sizeof(*im));
+}
+
+int xsixel_dcs(const char *s, size_t len, int col, Line line, int screen) {
   int p1, p2, p3, w, h, i, slot = -1;
   const char *data;
   size_t dlen;
@@ -1149,19 +1163,18 @@ int xsixel_dcs(const char *s, size_t len, int col, int row, int screen) {
   im->w = w;
   im->h = h;
   im->col = col;
-  im->row = row;
+  im->line = line;
   im->pix = pix;
   im->pm = 0;
   im->pic = 0;
   if (!sixel_upload(im)) {
-    free(im->pix);
-    memset(im, 0, sizeof(*im));
+    sixel_free_image(im);
     return 0;
   }
   return (h + win.ch - 1) / win.ch;
 }
 
-void xsixel_draw(int screen) {
+void xsixel_draw(int screen, Line *lines, int nlines) {
   XRenderPictFormat *fmt;
   Picture dst;
   int i;
@@ -1181,11 +1194,16 @@ void xsixel_draw(int screen) {
     return;
   for (i = 0; i < SIXEL_MAX_IMAGES; i++) {
     SixelImage *im = &sixel_images[screen][i];
-    int ix, iy, x0, y0, x1, y1;
+    int ix, iy, x0, y0, x1, y1, vrow;
     if (!im->used || !im->pic)
       continue;
+    for (vrow = 0; vrow < nlines; vrow++)
+      if (lines[vrow] == im->line)
+        break;
+    if (vrow == nlines)
+      continue;
     ix = win.hborderpx + im->col * win.cw;
-    iy = win.vborderpx + im->row * win.ch;
+    iy = win.vborderpx + vrow * win.ch;
     x0 = MAX(ix, win.hborderpx);
     y0 = MAX(iy, win.vborderpx);
     x1 = MIN(ix + im->w, win.hborderpx + win.tw);
@@ -1212,15 +1230,23 @@ int xsixel_clear(int screen) {
     SixelImage *im = &sixel_images[screen][i];
     if (!im->used)
       continue;
-    if (xw.dpy) {
-      if (im->pic)
-        XRenderFreePicture(xw.dpy, im->pic);
-      if (im->pm)
-        XFreePixmap(xw.dpy, im->pm);
-    }
-    free(im->pix);
-    memset(im, 0, sizeof(*im));
+    sixel_free_image(im);
     n++;
+  }
+  return n;
+}
+
+int xsixel_clear_line(Line line) {
+  int s, i, n = 0;
+
+  for (s = 0; s < 2; s++) {
+    for (i = 0; i < SIXEL_MAX_IMAGES; i++) {
+      SixelImage *im = &sixel_images[s][i];
+      if (im->used && im->line == line) {
+        sixel_free_image(im);
+        n++;
+      }
+    }
   }
   return n;
 }

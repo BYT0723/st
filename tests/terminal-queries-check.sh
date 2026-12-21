@@ -85,6 +85,7 @@ try:
 
     query('da1', b'\x1b[c')
     query('da1_0', b'\x1b[0c')
+    query('decid', b'\x1bZ')
     query('da2', b'\x1b[>c')
     query('da2_0', b'\x1b[>0c')
     query('da2_1', b'\x1b[>1c')
@@ -268,8 +269,9 @@ def expect_ansi(name, m, pm):
     expect(name, b'\x1b[%d;%d$y' % (m, pm))
 
 
-expect('da1', b'\x1b[?6c')
-expect('da1_0', b'\x1b[?6c')
+expect('da1', b'\x1b[?4;6c')
+expect('da1_0', b'\x1b[?4;6c')
+expect('decid', b'\x1b[?4;6c')
 expect('da2', b'\x1b[>1;10;0c')
 expect('da2_0', b'\x1b[>1;10;0c')
 expect('da2_1', b'')

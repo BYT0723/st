@@ -1,11 +1,11 @@
-# Common Baseline Cleanup Task List
+# Sixel Scrollback and DA1 Task List
 
-- [x] Task 1: Update `tests/extended-osc-check.sh` for no-XFixes common baseline checks.
-- [x] Task 2: Remove OSC 22 pointer-shape mapping from `x.c`/`win.h`/`st.c`.
-- [x] Task 3: Remove OSC 7/133/9;4 stored state and helpers from `st.c`.
-- [x] Task 4: Update V2 spec notes and delta spec status.
+- [x] Task 1: DA1/DECID advertises sixel (`CSI ? 4 ; 6 c`) and query tests updated.
+- [x] Task 2: Line-anchored sixel storage and viewport/scrollback drawing.
+- [x] Task 3: Targeted `xsixel_clear_line` cleanup on scroll and partial scroll.
+- [x] Task 4: Spec notes/status and full test suite.
 
 ## Checkpoints
 
-- [x] After Task 1: test contract updated.
-- [x] After Tasks 2-4: build and full suite pass, no removed references remain.
+- [x] After Tasks 1-2: build clean, DA1 and scrollback tests pass.
+- [x] After Tasks 3-4: partial-scroll tests and all `tests/*.sh` pass.

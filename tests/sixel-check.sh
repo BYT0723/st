@@ -217,14 +217,22 @@ try:
     step('ed2_clear', clear)
     wait_go('ed2_clear.done')
 
-    # 7. Text scroll clears active-screen images.
+    # 7. Text scroll moves the image with its line into scrollback.
     step('scroll_draw', home + b'\x1bPq#1;2;100;0;0#1!4~\x1b\\')
     wait_go('scroll_draw.done')
     step('scroll_now', b'\x1b[24;1H\n')
     wait_go('scroll_now.done')
+    open(os.path.join(work, 'scroll_back.ready'), 'w').close()
+    wait_go('scroll_back.done')
+    open(os.path.join(work, 'scroll_return.ready'), 'w').close()
+    wait_go('scroll_return.done')
 
-    # 7b. A partial scroll region still clears images elsewhere on the screen.
-    step('scroll_partial_draw', home + b'\x1bPq#1;2;100;0;0#1!4~\x1b\\')
+    # 7b. A partial scroll region keeps images outside it, moves images
+    # inside it, and frees images on lines erased by the scroll.
+    step('scroll_partial_draw',
+         home + b'\x1bPq#1;2;100;0;0#1!4~\x1b\\' +
+         b'\x1b[10;1H' + b'\x1bPq#3;2;100;100;0#3!4~\x1b\\' +
+         b'\x1b[12;1H' + b'\x1bPq#2;2;0;100;0#2!4~\x1b\\')
     wait_go('scroll_partial_draw.done')
     step('scroll_partial_now', b'\x1b[10;20r\x1b[15;1H\x1b[1S\x1b[r')
     wait_go('scroll_partial_now.done')
@@ -280,6 +288,8 @@ expect_pixel() {
 }
 
 wait_ready basic
+WID=$(xdotool search --pid "$STPID" 2>/dev/null | head -n 1 || true)
+[ -n "$WID" ] || { echo "FAIL: st window not found"; cat "$WORK/st.log"; exit 1; }
 set -- $(python3 "$WORK/probe.py" size)
 W=$1
 H=$2
@@ -361,17 +371,31 @@ wait_ready scroll_draw
 expect_pixel 1 1 ff0000 "image before scroll"
 release scroll_draw.done
 wait_ready scroll_now
-expect_pixel 1 1 171822 "scroll clears active image"
+expect_pixel 1 1 171822 "full scroll moves image out of view"
 release scroll_now.done
-echo "PASS: scroll clears images"
+wait_ready scroll_back
+xdotool key --window "$WID" ctrl+alt+k
+sleep 0.35
+expect_pixel 1 $((9 * CH + 1)) ff0000 "scrollback shows moved image"
+release scroll_back.done
+wait_ready scroll_return
+xdotool key --window "$WID" ctrl+alt+j
+sleep 0.35
+expect_pixel 1 1 171822 "scroll forward hides moved image"
+release scroll_return.done
+echo "PASS: scroll moves images and scrollback shows them"
 
 wait_ready scroll_partial_draw
 expect_pixel 1 1 ff0000 "image before partial scroll"
+expect_pixel 1 $((9 * CH + 1)) ffff00 "yellow image on top region line"
+expect_pixel 1 $((11 * CH + 1)) 00ff00 "green image inside region"
 release scroll_partial_draw.done
 wait_ready scroll_partial_now
-expect_pixel 1 1 171822 "partial scroll clears image outside region"
+expect_pixel 1 1 ff0000 "partial scroll keeps outside image"
+expect_pixel 1 $((9 * CH + 1)) 171822 "partial scroll clears erased line image"
+expect_pixel 1 $((10 * CH + 1)) 00ff00 "partial scroll moves inside image"
 release scroll_partial_now.done
-echo "PASS: partial scroll clears images"
+echo "PASS: partial scroll preserves and moves images"
 
 wait_ready resize_draw
 expect_pixel 1 1 ff0000 "image before resize"

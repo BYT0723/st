@@ -1,81 +1,73 @@
-# Implementation Plan: Common Baseline Cleanup — V5
+# Implementation Plan: Sixel Scrollback and DA1 — V5
 
-Source spec: `spec/SPEC-common-baseline-cleanup.md`
+Source spec: `spec/SPEC-sixel-scrollback.md`
 
 ## Overview
 
-Remove non-common/consumerless protocol surface: drop OSC 22 pointer-shape
-mapping and convert OSC 7 / 133 / 9;4 from stored internal state to silent
-no-ops. Keep all other terminal behavior unchanged and update tests/spec notes.
+Finish sixel's common terminal behavior: advertise sixel in DA1/DECID and anchor
+images to terminal lines so they move with text through scrolls and remain visible
+in scrollback until their line leaves the history ring. Resize still clears images.
 
 ## Architecture Decisions
 
-- Delete removed helpers/state rather than leaving compatibility shims.
-- Keep OSC 7 / 133 / 9;4 / 22 dispatch cases as early `return` no-ops so they do
-  not reach the unknown-OSC stderr path.
-- `createpointer()` uses configured `mouseshape` directly; no runtime override.
-- Tests stop depending on XFixes/xdotool pointer assertions and verify silent
-  acceptance plus unchanged OSC color behavior.
+- Store `Line` pointer (not a numeric row) in each `SixelImage`; resolve visible
+  viewport row in `xsixel_draw()` from the `TLINE(y)` mapping.
+- Add targeted `xsixel_clear_line(Line)` and call it from `tscrollup`/`tscrolldown`
+  for lines being erased or recycled; preserve images on lines moving to history.
+- Keep the existing bounded image limits and XRender renderer unchanged.
+- Advertise sixel via `vtiden = "\033[?4;6c"` for DA1 and DECID.
 
 ## Task List
 
-### Phase 1: Tests
+### Phase 1: DA1 and line anchoring
 
-- [x] Task 1: Update `tests/extended-osc-check.sh` to remove OSC 22 pointer
-      assertions/XFixes dependency and cover OSC 7/133/9;4/22 silent acceptance.
-  - Acceptance: test script uses no XFixes; color set/query/reset/theme checks
-    remain; state/no-op sequences produce no stderr or visible disruption.
-  - Verification: script runs on current build; final assertions updated.
-  - Dependencies: None.
-  - Files: `tests/extended-osc-check.sh`.
+- [x] Task 1: Advertise sixel in DA1/DECID and update terminal query expectations.
+  - Acceptance: `CSI c`, `CSI 0 c`, DECID reply `CSI ? 4 ; 6 c`; existing query tests updated.
+  - Verification: `make`; `tests/terminal-queries-check.sh`.
+  - Files: `config.h`, `tests/terminal-queries-check.sh`.
   - Scope: Small.
 
-### Checkpoint: Test contract updated
-
-- [x] Extended OSC test script contains only common baseline assertions.
-
-### Phase 2: Cleanup
-
-- [x] Task 2: Remove OSC 22 cursor mapping from `x.c`, `win.h`, `st.c`.
-  - Acceptance: `xsetmousecursor`, `mouse_shape`, `mouse_shape_custom`,
-    `active_mouse_shape` gone; `createpointer()` uses `mouseshape`; OSC 22 and
-    RIS no longer touch pointer shape; OSC 22 silently accepted.
-  - Verification: build succeeds; grep confirms no removed references.
-  - Dependencies: Task 1.
-  - Files: `x.c`, `win.h`, `st.c`.
+- [x] Task 2: Anchor sixel images to `Line` pointers and draw visible viewport lines
+      including scrollback.
+  - Acceptance: images remain attached to their line across scrolls; scrollback view
+    shows images on visible lines; non-visible anchored images are skipped; resize clears.
+  - Verification: `tests/sixel-check.sh` scroll/scrollback scenarios.
+  - Files: `win.h`, `x.c`, `st.c`, `tests/sixel-check.sh`.
   - Scope: Medium.
 
-- [x] Task 3: Remove OSC 7 / 133 / 9;4 state storage and parser helpers from
-      `st.c`; keep silent no-op dispatch.
-  - Acceptance: state globals/helpers/`osc_state_reset` removed; OSC 7/133/9;4
-    still accepted without stderr; OSC 10/11/12 untouched.
-  - Verification: build succeeds; test suite passes.
-  - Dependencies: Task 2.
-  - Files: `st.c`.
+### Checkpoint: Line anchoring
+
+- [x] `make clean && make` succeeds.
+- [x] DA1 and sixel scrollback tests pass.
+
+### Phase 2: Targeted scroll cleanup and verification
+
+- [x] Task 3: Replace blanket scroll clears with targeted line cleanup for normal,
+      partial, and history-recycling scrolls.
+  - Acceptance: partial scroll preserves images outside region, moves images inside
+    region, frees images on erased/recycled lines; ED2/RIS/resize/alt behavior intact.
+  - Verification: `tests/sixel-check.sh` full and partial-scroll scenarios.
+  - Files: `st.c`, `x.c`, `win.h`, `tests/sixel-check.sh`.
   - Scope: Medium.
 
-- [x] Task 4: Update V2 spec notes to reflect removed state/pointer mapping.
-  - Acceptance: `spec/SPEC-extended-protocols.md` no longer claims OSC 7/133/9;4
-    state or OSC 22 mapping is active; delta spec status updated.
-  - Verification: docs review; `git diff --stat`.
-  - Dependencies: Tasks 2-3.
-  - Files: `spec/SPEC-extended-protocols.md`, `spec/SPEC-common-baseline-cleanup.md`.
+- [x] Task 4: Update spec notes/status and run full suite.
+  - Acceptance: all `tests/*.sh` pass; build clean; spec reflects implemented behavior.
+  - Verification: `for t in tests/*.sh; do sh "$t"; done`; `git diff --check`.
+  - Files: `spec/SPEC-sixel-scrollback.md`, `tasks/todo.md`.
   - Scope: Small.
 
 ### Checkpoint: Complete
 
-- [x] `make clean && make` succeeds.
-- [x] Full test suite passes.
-- [x] Ready for review.
+- [x] All acceptance criteria met; ready for review.
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Unknown OSC behavior changes for unrelated numbers | Low | Keep only cases 7/9/133/22 as no-ops; leave default path untouched. |
-| Removing pointer helpers breaks theme reload | Medium | Keep `createpointer`/`refreshcursor`/`reloadcursors`; use `mouseshape` directly. |
-| Removing state helpers leaves dangling declarations/calls | Low | Remove prototype and reset call; grep for removed symbols. |
+| Dangling `Line` pointers after resize or history recycle | High | Clear images on resize; clear anchored images when lines are recycled/erased. |
+| Missing viewport draw in scrollback | Medium | Always build `TLINE` viewport array and call `xsixel_draw` on every draw path. |
+| Over-clearing images on partial scroll | Medium | Clear only lines actually leaving/recycled; preserve outside-region anchors. |
 
 ## Open Questions
 
-None; spec assumptions approved.
+None blocking; spec assumptions approved.

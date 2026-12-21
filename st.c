@@ -1227,12 +1227,23 @@ void kscrollup(const Arg *a) {
 }
 
 void tscrolldown(int orig, int n, int copyhist) {
-  int i;
+  int i, cleared = 0;
   Line temp;
 
   LIMIT(n, 0, term.bot - orig + 1);
-  if (n > 0 && xsixel_clear(IS_SET(MODE_ALTSCREEN) ? 1 : 0))
-    tfulldirt();
+  if (n > 0) {
+    if (copyhist) {
+      int hi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
+      cleared += xsixel_clear_line(term.hist[hi]);
+      for (i = term.bot - n + 1; i < term.bot; i++)
+        cleared += xsixel_clear_line(term.line[i]);
+    } else {
+      for (i = term.bot - n + 1; i <= term.bot; i++)
+        cleared += xsixel_clear_line(term.line[i]);
+    }
+    if (cleared)
+      tfulldirt();
+  }
 
   if (copyhist) {
     term.histi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
@@ -1258,12 +1269,23 @@ void tscrolldown(int orig, int n, int copyhist) {
 }
 
 void tscrollup(int orig, int n, int copyhist) {
-  int i;
+  int i, cleared = 0;
   Line temp;
 
   LIMIT(n, 0, term.bot - orig + 1);
-  if (n > 0 && xsixel_clear(IS_SET(MODE_ALTSCREEN) ? 1 : 0))
-    tfulldirt();
+  if (n > 0) {
+    if (copyhist) {
+      int hi = (term.histi + 1) % HISTSIZE;
+      cleared += xsixel_clear_line(term.hist[hi]);
+      for (i = orig + 1; i < orig + n; i++)
+        cleared += xsixel_clear_line(term.line[i]);
+    } else {
+      for (i = orig; i < orig + n; i++)
+        cleared += xsixel_clear_line(term.line[i]);
+    }
+    if (cleared)
+      tfulldirt();
+  }
 
   if (copyhist) {
     term.histi = (term.histi + 1) % HISTSIZE;
@@ -2399,7 +2421,7 @@ static void dcsstring(const char *s, size_t len) {
   else if (len >= 2 && s[0] == '+' && s[1] == 'q')
     xtgettcap(s + 2, len - 2);
   else {
-    int rows = xsixel_dcs(s, len, term.c.x, term.c.y,
+    int rows = xsixel_dcs(s, len, term.c.x, term.line[term.c.y],
                           IS_SET(MODE_ALTSCREEN) ? 1 : 0);
     if (rows > 0) {
       int y = term.c.y + rows;
@@ -3254,8 +3276,8 @@ void drawregion(int x1, int y1, int x2, int y2) {
 
 void draw(void) {
   int cx = term.c.x, ocx = term.ocx, ocy = term.ocy;
-  int vx, vy;
-  Line vline;
+  int vx, vy, y;
+  Line vline, vis[term.row];
 
   if (!xstartdraw())
     return;
@@ -3272,15 +3294,18 @@ void draw(void) {
     virebuildmatches();
   drawregion(0, 0, term.col, term.row);
   vidrawprompt();
+  for (y = 0; y < term.row; y++)
+    vis[y] = TLINE(y);
   if (vicursor(&vx, &vy, &vline)) {
     xdrawline(vline, 0, vy, term.col);
-    if (term.scr == 0)
-      xsixel_draw(IS_SET(MODE_ALTSCREEN) ? 1 : 0);
+    xsixel_draw(IS_SET(MODE_ALTSCREEN) ? 1 : 0, vis, term.row);
     xdrawcursor(vx, vy, vline[vx]);
   } else if (term.scr == 0) {
     xdrawline(term.line[term.ocy], 0, term.ocy, term.col);
-    xsixel_draw(IS_SET(MODE_ALTSCREEN) ? 1 : 0);
+    xsixel_draw(IS_SET(MODE_ALTSCREEN) ? 1 : 0, vis, term.row);
     xdrawcursor(cx, term.c.y, term.line[term.c.y][cx]);
+  } else {
+    xsixel_draw(IS_SET(MODE_ALTSCREEN) ? 1 : 0, vis, term.row);
   }
   term.ocx = cx;
   term.ocy = term.c.y;

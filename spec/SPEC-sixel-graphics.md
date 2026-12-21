@@ -1,6 +1,6 @@
 # Spec Delta: Sixel Graphics — V4
 
-Status: proposed
+Status: implemented
 
 Source spec: `spec/SPEC-terminal-protocols.md`
 
@@ -74,17 +74,24 @@ ESC P [P1 ; P2 ; P3] q <sixel-data> ST
   - `CSI 2 J` (ED full clear) clears images on the active screen.
   - `RIS`/`treset` clears images on both screens.
   - Resize clears stored images (no scaling/reflow).
-  - Text scrolling clears images on the active screen to avoid stale positioning
-    (scrollback/scroll-aware image movement deferred).
   - Image drawing must survive expose/redraw while the image is stored.
+- Scrollback and DA1:
+  - Store each image anchored to its cursor `Line` pointer and column; draw it at the
+    visible viewport row found through the existing `TLINE(y)` mapping, including
+    scrollback (`term.scr > 0`).
+  - Full and partial scrolls move images with their lines; images on lines outside a
+    partial scroll region stay put; images on erased/recycled lines are freed. Images
+    remain visible while their line is in the history ring and are dropped when that
+    line is recycled.
+  - DA1, DECID and C1 DA1 advertise sixel attribute 4 using `CSI ? 4 ; 6 c`.
 - No new runtime configuration, dependencies, or changes to text grid/selection/scrollback
   layout. Existing rendering/alpha/theme behavior stays intact.
 
 ### 3. Deferred
 
 - Kitty graphics protocol, iTerm2 OSC 1337 images, animated/multi-frame graphics.
-- Sixel scrollback persistence and scroll-aware image movement; DECSDM sixel display
-  mode state and automatic vertical screen scrolling; pixel aspect ratio scaling.
+- DECSDM sixel display mode state and automatic vertical screen scrolling; pixel aspect
+  ratio scaling.
 - Image editing/query protocols, palette persistence across theme reload, and more than
   16 simultaneously stored images per screen.
 
@@ -123,8 +130,9 @@ None blocking. Assumptions requiring approval:
 
 1. First graphics slice is sixel only; kitty graphics and OSC 1337 are deferred.
 2. Images are placed at the current cursor cell, clipped to the visible text area, and
-   cleared on resize/scroll/RIS/ED2; images are not stored in scrollback and do not
-   trigger automatic screen scrolling.
+   cleared on resize/RIS/ED2; scrolling moves images with their anchored lines and
+   images are dropped when their line leaves the history ring; no automatic screen
+   scrolling.
 3. Decoded image limits are 4096x4096, 4M pixels, 256 color registers, 16 stored images
    per screen; P1/P3 are accepted but ignored (square pixels, no grid scaling).
 4. Cursor advances to the row below the image (clamped to screen bottom); P2=1 is
