@@ -14,6 +14,7 @@
 #include <locale.h>
 #include <math.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
@@ -270,6 +271,7 @@ static char *opt_class = NULL;
 static char **opt_cmd = NULL;
 static char *opt_embed = NULL;
 static char *opt_font = NULL;
+static double opt_fontsize = 0;
 static char *opt_io = NULL;
 static char *opt_line = NULL;
 static char *opt_name = NULL;
@@ -1193,7 +1195,6 @@ int xloadfont(Font *f, FcPattern *pattern) {
 
 void xloadfonts(const char *fontstr, double fontsize) {
   FcPattern *pattern;
-  double fontval;
 
   if (fontstr[0] == '-')
     pattern = XftXlfdParse(fontstr, False, False);
@@ -1203,38 +1204,15 @@ void xloadfonts(const char *fontstr, double fontsize) {
   if (!pattern)
     die("can't open font %s\n", fontstr);
 
-  if (fontsize > 1) {
-    FcPatternDel(pattern, FC_PIXEL_SIZE);
-    FcPatternDel(pattern, FC_SIZE);
-    FcPatternAddDouble(pattern, FC_PIXEL_SIZE, (double)fontsize);
-    usedfontsize = fontsize;
-  } else {
-    if (FcPatternGetDouble(pattern, FC_PIXEL_SIZE, 0, &fontval) ==
-        FcResultMatch) {
-      usedfontsize = fontval;
-    } else if (FcPatternGetDouble(pattern, FC_SIZE, 0, &fontval) ==
-               FcResultMatch) {
-      usedfontsize = -1;
-    } else {
-      /*
-       * Default font size is 12, if none given. This is to
-       * have a known usedfontsize value.
-       */
-      FcPatternAddDouble(pattern, FC_PIXEL_SIZE, 12);
-      usedfontsize = 12;
-    }
-    defaultfontsize = usedfontsize;
-  }
+  if (fontsize <= 0)
+    fontsize = defaultfontsize > 0 ? defaultfontsize : 12;
+  FcPatternDel(pattern, FC_PIXEL_SIZE);
+  FcPatternDel(pattern, FC_SIZE);
+  FcPatternAddDouble(pattern, FC_PIXEL_SIZE, fontsize);
+  usedfontsize = fontsize;
 
   if (xloadfont(&dc.font, pattern))
     die("can't open font %s\n", fontstr);
-
-  if (usedfontsize < 0) {
-    FcPatternGetDouble(dc.font.match->pattern, FC_PIXEL_SIZE, 0, &fontval);
-    usedfontsize = fontval;
-    if (fontsize == 0)
-      defaultfontsize = fontval;
-  }
 
   /* Setting character width and height. */
   win.cw = ceilf(dc.font.width * cwscale);
@@ -1283,7 +1261,7 @@ int xloadsparefont(FcPattern *pattern, int flags) {
 
 void xloadsparefonts(void) {
   FcPattern *pattern;
-  double sizeshift, fontval;
+  double size;
   int fc;
   char **fp;
 
@@ -1291,8 +1269,8 @@ void xloadsparefonts(void) {
     die("can't embed spare fonts. cache isn't empty");
 
   /* Calculate count of spare fonts */
-  fc = sizeof(font2) / sizeof(*font2);
-  if (fc == 0)
+  fc = sizeof(fonts) / sizeof(*fonts) - 1;
+  if (fc <= 0)
     return;
 
   /* Allocate memory for cache entries. */
@@ -1301,7 +1279,11 @@ void xloadsparefonts(void) {
     frc = xrealloc(frc, frccap * sizeof(Fontcache));
   }
 
-  for (fp = font2; fp - font2 < fc; ++fp) {
+  size = usedfontsize > 0 ? usedfontsize : defaultfontsize;
+  if (size <= 0)
+    size = 12;
+
+  for (fp = fonts + 1; fp - (fonts + 1) < fc; ++fp) {
 
     if (**fp == '-')
       pattern = XftXlfdParse(*fp, False, False);
@@ -1311,17 +1293,9 @@ void xloadsparefonts(void) {
     if (!pattern)
       die("can't open spare font %s\n", *fp);
 
-    if (defaultfontsize > 0) {
-      sizeshift = usedfontsize - defaultfontsize;
-      if (sizeshift != 0 && FcPatternGetDouble(pattern, FC_PIXEL_SIZE, 0,
-                                               &fontval) == FcResultMatch) {
-        fontval += sizeshift;
-        FcPatternDel(pattern, FC_PIXEL_SIZE);
-        FcPatternDel(pattern, FC_SIZE);
-        FcPatternAddDouble(pattern, FC_PIXEL_SIZE, fontval);
-      }
-    }
-
+    FcPatternDel(pattern, FC_PIXEL_SIZE);
+    FcPatternDel(pattern, FC_SIZE);
+    FcPatternAddDouble(pattern, FC_PIXEL_SIZE, size);
     FcPatternAddBool(pattern, FC_SCALABLE, 1);
 
     FcConfigSubstitute(NULL, pattern, FcMatchPattern);
@@ -1445,8 +1419,10 @@ void xinit(int cols, int rows) {
   if (!FcInit())
     die("could not init fontconfig.\n");
 
-  usedfont = (opt_font == NULL) ? font : opt_font;
-  xloadfonts(usedfont, 0);
+  usedfont = (opt_font == NULL) ? fonts[0] : opt_font;
+  defaultfontsize = (opt_fontsize > 0) ? opt_fontsize : fontsize;
+  usedfontsize = defaultfontsize;
+  xloadfonts(usedfont, defaultfontsize);
 
   /* spare fonts */
   xloadsparefonts();
@@ -2643,11 +2619,11 @@ void run(void) {
 }
 
 void usage(void) {
-  die("usage: %s [-aiv] [-c class] [-f font] [-g geometry]"
+  die("usage: %s [-aiv] [-c class] [-f font] [-s size] [-g geometry]"
       " [-n name] [-o file]\n"
       "          [-T title] [-t title] [-w windowid]"
       " [[-e] command [args ...]]\n"
-      "       %s [-aiv] [-c class] [-f font] [-g geometry]"
+      "       %s [-aiv] [-c class] [-f font] [-s size] [-g geometry]"
       " [-n name] [-o file]\n"
       "          [-T title] [-t title] [-w windowid] -l line"
       " [stty_args ...]\n",
@@ -2676,6 +2652,14 @@ int main(int argc, char *argv[]) {
   case 'f':
     opt_font = EARGF(usage());
     break;
+  case 's': {
+    const char *arg = EARGF(usage());
+    char *end;
+    opt_fontsize = strtod(arg, &end);
+    if (end == arg || *end || opt_fontsize <= 0)
+      die("invalid font size: %s\n", arg);
+    break;
+  }
   case 'g':
     xw.gm = XParseGeometry(EARGF(usage()), &xw.l, &xw.t, &cols, &rows);
     break;

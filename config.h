@@ -8,13 +8,14 @@
  *
  * font: see http://freedesktop.org/software/fontconfig/fontconfig-user.html
  */
-static char *font = "CaskaydiaCove Nerd Font:pixelsize=17:antialias=true;autohint=true";
-static char *font2[] = {
-    "Symbols Nerd Font Mono:pixelsize=17:antialias=true;autohint=true",
-    "Noto Sans Mono CJK SC:pixelsize=17:antialias=true;autohint=true",
-    // "Xiaolai Mono SC:pixelsize=17:antialias=true;autohint=true",
-    // "LXGW WenKai Mono:pixelsize=17:antialias=true;autohint=true",
+static char *fonts[] = {
+    "CaskaydiaCove Nerd Font:antialias=true:autohint=true",
+    "Symbols Nerd Font Mono:antialias=true:autohint=true",
+    "Noto Sans Mono CJK SC:antialias=true:autohint=true",
+    // "Xiaolai Mono SC:antialias=true:autohint=true",
+    // "LXGW WenKai Mono:antialias=true:autohint=true",
 };
+static double fontsize = 17;
 
 static int borderpx = 0;
 
