@@ -75,6 +75,7 @@ static void ttysend(const Arg *);
 
 /* config.h for applying patches and the configuration. */
 #include "config.h"
+#include "st_icon.h"
 
 /* XEMBED messages */
 #define XEMBED_FOCUS_IN 4
@@ -1503,6 +1504,9 @@ void xinit(int cols, int rows) {
   xw.netwmpid = XInternAtom(xw.dpy, "_NET_WM_PID", False);
   XChangeProperty(xw.dpy, xw.win, xw.netwmpid, XA_CARDINAL, 32, PropModeReplace,
                   (uchar *)&thispid, 1);
+  XChangeProperty(xw.dpy, xw.win, XInternAtom(xw.dpy, "_NET_WM_ICON", False),
+                  XA_CARDINAL, 32, PropModeReplace, (uchar *)st_icon,
+                  LEN(st_icon));
 
   win.mode = MODE_NUMLOCK;
   resettitle();
