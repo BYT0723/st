@@ -16,6 +16,8 @@
 #include <termios.h>
 #include <unistd.h>
 #include <wchar.h>
+#include <regex.h>
+#include <X11/keysym.h>
 
 #include "st.h"
 #include "win.h"
@@ -213,6 +215,8 @@ static void tsetcolor(int, int, int, uint32_t, uint32_t);
 static char *findlastany(char *, const char **, size_t);
 
 static void drawregion(int, int, int, int);
+static void vidrawprompt(void);
+static void virebuildmatches(void);
 
 static void selnormalize(void);
 static void selscroll(int, int);
@@ -236,6 +240,38 @@ static STREscape strescseq;
 static int iofd = 1;
 static int cmdfd;
 static pid_t pid;
+static int histcount;
+
+#define VI_PAT_MAX 256
+#define VI_HIST_MAX 32
+
+typedef struct {
+  int active;
+  int gx, gy;
+  int sel_active, sel_type, sel_gx, sel_gy;
+  int search_prompt, search_forward, search_from_vi;
+  char pattern[VI_PAT_MAX], input[VI_PAT_MAX];
+  int input_len;
+  char hist[VI_HIST_MAX][VI_PAT_MAX];
+  int hist_len, hist_pos;
+  char hist_saved[VI_PAT_MAX];
+  int last_dir;
+  int active_match;
+  int matches_valid;
+  struct {
+    int gy, x1, x2;
+  } *matches;
+  int nmatches, capmatches;
+  int inline_pending, inline_dir, inline_till;
+  int last_inline_dir, last_inline_till;
+  Rune last_inline_char;
+  int saved_gx, saved_gy, saved_scr, saved_active_match, saved_last_dir;
+  char saved_pattern[VI_PAT_MAX];
+} Vi;
+
+static Vi vi;
+static Line vipromptbuf;
+static int vipromptcols;
 
 static const uchar utfbyte[UTF_SIZ + 1] = {0x80, 0, 0xC0, 0xE0, 0xF0};
 static const uchar utfmask[UTF_SIZ + 1] = {0xC0, 0x80, 0xE0, 0xF0, 0xF8};
@@ -987,6 +1023,9 @@ void treset(void) {
 
 void tnew(int col, int row) {
   term = (Term){.c = {.attr = {.fg = defaultfg, .bg = defaultbg}}};
+  histcount = 0;
+  vi.active = vi.search_prompt = vi.sel_active = 0;
+  vi.matches_valid = 0;
   tresize(col, row);
   treset();
 }
@@ -997,6 +1036,7 @@ void tswapscreen(void) {
   term.line = term.alt;
   term.alt = tmp;
   term.mode ^= MODE_ALTSCREEN;
+  vi.matches_valid = 0;
   tfulldirt();
 }
 
@@ -1040,7 +1080,10 @@ void tscrolldown(int orig, int n, int copyhist) {
     temp = term.hist[term.histi];
     term.hist[term.histi] = term.line[term.bot];
     term.line[term.bot] = temp;
+    if (histcount > 0)
+      histcount--;
   }
+  vi.matches_valid = 0;
 
   tsetdirt(orig, term.bot - n);
   tclearregion(0, term.bot - n + 1, term.col - 1, term.bot);
@@ -1066,7 +1109,10 @@ void tscrollup(int orig, int n, int copyhist) {
     temp = term.hist[term.histi];
     term.hist[term.histi] = term.line[orig];
     term.line[orig] = temp;
+    if (histcount < HISTSIZE)
+      histcount++;
   }
+  vi.matches_valid = 0;
 
   if (term.scr > 0 && term.scr < HISTSIZE)
     term.scr = MIN(term.scr + n, HISTSIZE - 1);
@@ -1234,6 +1280,7 @@ void tclearregion(int x1, int y1, int x2, int y2) {
   LIMIT(y1, 0, term.row - 1);
   LIMIT(y2, 0, term.row - 1);
 
+  vi.matches_valid = 0;
   for (y = y1; y <= y2; y++) {
     term.dirty[y] = 1;
     for (x = x1; x <= x2; x++) {
@@ -2269,6 +2316,7 @@ void tputc(Rune u) {
   int width, len;
   Glyph *gp;
 
+  vi.matches_valid = 0;
   control = ISCONTROL(u);
   if (u < 127 || !IS_SET(MODE_UTF8)) {
     c[0] = u;
@@ -2530,6 +2578,8 @@ void drawregion(int x1, int y1, int x2, int y2) {
 
 void draw(void) {
   int cx = term.c.x, ocx = term.ocx, ocy = term.ocy;
+  int vx, vy;
+  Line vline;
 
   if (!xstartdraw())
     return;
@@ -2542,8 +2592,13 @@ void draw(void) {
   if (term.line[term.c.y][cx].mode & ATTR_WDUMMY)
     cx--;
 
+  if (!vi.matches_valid && vi.pattern[0])
+    virebuildmatches();
   drawregion(0, 0, term.col, term.row);
-  if (term.scr == 0)
+  vidrawprompt();
+  if (vicursor(&vx, &vy, &vline))
+    xdrawcursor(vx, vy, vline[vx], vx, vy, vline[vx], vline, term.col);
+  else if (term.scr == 0)
     xdrawcursor(cx, term.c.y, term.line[term.c.y][cx], term.ocx, term.ocy,
                 term.line[term.ocy][term.ocx], term.line[term.ocy], term.col);
   term.ocx = cx;
@@ -2810,4 +2865,1287 @@ void hbtransformsegment(XftFont *xfont, const Glyph *string,
 
   /* Cleanup. */
   hb_buffer_destroy(buffer);
+}
+
+/* Vi mode */
+static Line vigline(int g) {
+  if (g < 0)
+    g = 0;
+  if (g < HISTSIZE)
+    return term.hist[(term.histi + 1 + g) % HISTSIZE];
+  return term.line[g - HISTSIZE];
+}
+
+static int vimin(void) { return HISTSIZE - histcount; }
+static int vimax(void) { return HISTSIZE + term.row - 1; }
+static int vitop(void) { return HISTSIZE - term.scr; }
+static int vito_view(int gy) { return gy - vitop(); }
+
+static int vilinelen_global(int gy) {
+  Line l = vigline(gy);
+  int i = term.col;
+
+  if (l[term.col - 1].mode & ATTR_WRAP)
+    return i;
+  while (i > 0 && l[i - 1].u == ' ')
+    i--;
+  return i;
+}
+
+static void vifreematches(void) {
+  free(vi.matches);
+  vi.matches = NULL;
+  vi.nmatches = vi.capmatches = 0;
+  vi.active_match = -1;
+}
+
+static void viinvalidate(void) {
+  vifreematches();
+  vi.matches_valid = 0;
+}
+
+static void viaddmatch(int gy, int x1, int x2) {
+  if (vi.nmatches >= vi.capmatches) {
+    vi.capmatches = vi.capmatches ? vi.capmatches * 2 : 64;
+    vi.matches = xrealloc(vi.matches, vi.capmatches * sizeof(*vi.matches));
+  }
+  vi.matches[vi.nmatches].gy = gy;
+  vi.matches[vi.nmatches].x1 = x1;
+  vi.matches[vi.nmatches].x2 = x2;
+  vi.nmatches++;
+}
+
+static int vihasupper(const char *s) {
+  size_t n = strlen(s), i = 0;
+
+  while (i < n) {
+    Rune r;
+    size_t sz = utf8decode(s + i, &r, n - i);
+    if (sz == 0) {
+      i++;
+      continue;
+    }
+    if (iswupper((wint_t)r) || (r < 128 && isupper((int)r)))
+      return 1;
+    i += sz;
+  }
+  return 0;
+}
+
+static void virebuildmatches(void) {
+  regex_t re;
+  int flags, smart, gy;
+
+  vifreematches();
+  if (!vi.pattern[0]) {
+    vi.matches_valid = 1;
+    return;
+  }
+  smart = vihasupper(vi.pattern);
+  flags = REG_EXTENDED | (smart ? 0 : REG_ICASE);
+  if (regcomp(&re, vi.pattern, flags) != 0) {
+    vi.matches_valid = 1;
+    return;
+  }
+  for (gy = vimin(); gy <= vimax(); gy++) {
+    Line l = vigline(gy);
+    char *buf = xmalloc(term.col * UTF_SIZ + 1);
+    int *map = xmalloc((term.col + 1) * sizeof(int));
+    size_t len = 0, off = 0;
+    int x;
+
+    for (x = 0; x < term.col; x++) {
+      Rune u;
+      char tmp[UTF_SIZ];
+      size_t n, j;
+      if (l[x].mode & ATTR_WDUMMY)
+        continue;
+      u = l[x].u ? l[x].u : ' ';
+      n = utf8encode(u, tmp);
+      for (j = 0; j < n; j++) {
+        buf[len] = tmp[j];
+        map[len] = x;
+        len++;
+      }
+    }
+    buf[len] = '\0';
+    while (off <= len) {
+      regmatch_t pm;
+      size_t so, eo;
+      if (regexec(&re, buf + off, 1, &pm, off ? REG_NOTBOL : 0) != 0)
+        break;
+      so = off + (size_t)pm.rm_so;
+      eo = off + (size_t)pm.rm_eo;
+      if (eo <= so) {
+        if (eo >= len)
+          break;
+        off = eo + 1;
+        continue;
+      }
+      if (so < len && eo <= len)
+        viaddmatch(gy, map[so], map[eo - 1]);
+      off = eo;
+    }
+    free(buf);
+    free(map);
+  }
+  regfree(&re);
+  vi.matches_valid = 1;
+}
+
+static void visetscr(int scr) {
+  LIMIT(scr, 0, histcount);
+  if (term.scr != scr) {
+    term.scr = scr;
+    tfulldirt();
+  }
+}
+
+static void vireveal(void) {
+  int top = vitop();
+  if (vi.gy < top)
+    visetscr(HISTSIZE - vi.gy);
+  else if (vi.gy >= top + term.row)
+    visetscr(HISTSIZE + term.row - 1 - vi.gy);
+}
+
+static void viclamp(void) {
+  LIMIT(vi.gy, vimin(), vimax());
+  LIMIT(vi.gx, 0, term.col - 1);
+}
+
+static void viclampview(void) {
+  int top = vitop();
+  LIMIT(vi.gy, MAX(vimin(), top), MIN(vimax(), top + term.row - 1));
+  LIMIT(vi.gx, 0, term.col - 1);
+}
+
+static void viselclear(void) {
+  if (vi.sel_active || sel.mode != SEL_IDLE)
+    selclear();
+  vi.sel_active = 0;
+}
+
+static void visyncsel(void) {
+  int ay, cy, snap, type;
+
+  if (!vi.sel_active) {
+    if (sel.mode != SEL_IDLE)
+      selclear();
+    return;
+  }
+  ay = vito_view(vi.sel_gy);
+  cy = vito_view(vi.gy);
+  if (ay < 0 || ay >= term.row || cy < 0 || cy >= term.row) {
+    selclear();
+    return;
+  }
+  snap = vi.sel_type == 1 ? SNAP_LINE : vi.sel_type == 3 ? SNAP_WORD : 0;
+  type = vi.sel_type == 2 ? SEL_RECTANGULAR : SEL_REGULAR;
+  selstart(vi.sel_gx, ay, snap);
+  selextend(vi.gx, cy, type, 0);
+}
+
+static void viselstart(int type) {
+  vi.sel_active = 1;
+  vi.sel_type = type;
+  vi.sel_gx = vi.gx;
+  vi.sel_gy = vi.gy;
+  visyncsel();
+  tfulldirt();
+}
+
+static void vimove(int dx, int dy) {
+  int len;
+
+  if (dy) {
+    vi.gy += dy;
+    LIMIT(vi.gy, vimin(), vimax());
+  }
+  if (dx)
+    vi.gx += dx;
+  len = vilinelen_global(vi.gy);
+  LIMIT(vi.gx, 0, MAX(0, len - 1));
+  vireveal();
+  viclamp();
+  if (vi.sel_active)
+    visyncsel();
+  tfulldirt();
+}
+
+static void viscroll(int delta) {
+  int oldscr = term.scr;
+
+  visetscr(term.scr + delta);
+  vi.gy -= term.scr - oldscr;
+  viclampview();
+  if (vi.sel_active)
+    visyncsel();
+  tfulldirt();
+}
+
+static int viwordclass(Rune u, int big) {
+  if (u == 0 || u == ' ' || u == '\t')
+    return 0;
+  if (big)
+    return 1;
+  if (iswalnum((wint_t)u) || u == '_')
+    return 1;
+  return 2;
+}
+
+static int vistep(int *x, int *y, int dir) {
+  if (dir > 0) {
+    int len = vilinelen_global(*y);
+    if (*x + 1 < len) {
+      (*x)++;
+      return 1;
+    }
+    if (*y < vimax()) {
+      (*y)++;
+      *x = 0;
+      return 1;
+    }
+    return 0;
+  }
+  if (*x > 0) {
+    (*x)--;
+    return 1;
+  }
+  if (*y > vimin()) {
+    (*y)--;
+    *x = MAX(0, vilinelen_global(*y) - 1);
+    return 1;
+  }
+  return 0;
+}
+
+static int viskipspace(int *x, int *y, int big) {
+  while (viwordclass(vigline(*y)[*x].u, big) == 0) {
+    if (!vistep(x, y, 1))
+      return 0;
+  }
+  return 1;
+}
+
+static void viendrun(int *x, int *y, int cls, int big) {
+  while (1) {
+    int nx = *x, ny = *y;
+    if (!vistep(&nx, &ny, 1))
+      return;
+    if (viwordclass(vigline(ny)[nx].u, big) != cls)
+      return;
+    *x = nx;
+    *y = ny;
+  }
+}
+
+static void viwordmove(int op, int dir, int big) {
+  int x = vi.gx, y = vi.gy;
+
+  if (op == 'w') {
+    int cls = viwordclass(vigline(y)[x].u, big);
+    if (cls != 0) {
+      while (viwordclass(vigline(y)[x].u, big) == cls) {
+        if (x + 1 >= vilinelen_global(y)) {
+          if (!vistep(&x, &y, 1))
+            break;
+          break;
+        }
+        if (!vistep(&x, &y, 1))
+          break;
+      }
+    } else {
+      while (viwordclass(vigline(y)[x].u, big) == 0)
+        if (!vistep(&x, &y, 1))
+          break;
+    }
+    while (viwordclass(vigline(y)[x].u, big) == 0)
+      if (!vistep(&x, &y, 1))
+        break;
+  } else if (op == 'b') {
+    int cls;
+    if (!vistep(&x, &y, -1))
+      return;
+    while (viwordclass(vigline(y)[x].u, big) == 0)
+      if (!vistep(&x, &y, -1))
+        break;
+    cls = viwordclass(vigline(y)[x].u, big);
+    if (cls != 0) {
+      while (x > 0) {
+        int px = x, py = y;
+        if (!vistep(&px, &py, -1))
+          break;
+        if (viwordclass(vigline(py)[px].u, big) != cls)
+          break;
+        x = px;
+        y = py;
+      }
+    }
+  } else if (op == 'e') {
+    int cls = viwordclass(vigline(y)[x].u, big);
+    int nx = x, ny = y;
+    if (cls != 0 && vistep(&nx, &ny, 1) &&
+        viwordclass(vigline(ny)[nx].u, big) == cls) {
+      x = nx;
+      y = ny;
+      viendrun(&x, &y, cls, big);
+    } else {
+      if (cls != 0) {
+        if (!vistep(&nx, &ny, 1))
+          goto done;
+        x = nx;
+        y = ny;
+      }
+      if (!viskipspace(&x, &y, big))
+        goto done;
+      cls = viwordclass(vigline(y)[x].u, big);
+      viendrun(&x, &y, cls, big);
+    }
+  }
+done:
+  vi.gx = x;
+  vi.gy = y;
+  vireveal();
+  viclamp();
+  if (vi.sel_active)
+    visyncsel();
+  tfulldirt();
+}
+
+static void viinline_find(Rune ch, int forward, int till) {
+  Line l = vigline(vi.gy);
+  int len = vilinelen_global(vi.gy);
+  int i;
+
+  if (forward > 0) {
+    for (i = vi.gx + 1; i < len; i++) {
+      if (l[i].u == ch) {
+        vi.gx = till ? i - 1 : i;
+        if (vi.gx < 0)
+          vi.gx = 0;
+        break;
+      }
+    }
+  } else {
+    for (i = vi.gx - 1; i >= 0; i--) {
+      if (l[i].u == ch) {
+        vi.gx = till ? i + 1 : i;
+        if (vi.gx >= term.col)
+          vi.gx = term.col - 1;
+        break;
+      }
+    }
+  }
+  LIMIT(vi.gx, 0, MAX(0, len - 1));
+  if (vi.sel_active)
+    visyncsel();
+  tfulldirt();
+}
+
+static void viinline_repeat(int reverse) {
+  int dir;
+
+  if (!vi.last_inline_char)
+    return;
+  dir = reverse > 0 ? vi.last_inline_dir : -vi.last_inline_dir;
+  viinline_find(vi.last_inline_char, dir > 0, vi.last_inline_till);
+}
+
+static void visearch_select(int forward) {
+  int i, best = -1;
+
+  if (!vi.matches_valid)
+    virebuildmatches();
+  if (!vi.nmatches) {
+    vi.active_match = -1;
+    return;
+  }
+  if (forward) {
+    for (i = 0; i < vi.nmatches; i++) {
+      if (vi.matches[i].gy > vi.gy ||
+          (vi.matches[i].gy == vi.gy && vi.matches[i].x1 > vi.gx)) {
+        best = i;
+        break;
+      }
+    }
+    if (best < 0)
+      best = 0;
+  } else {
+    for (i = vi.nmatches - 1; i >= 0; i--) {
+      if (vi.matches[i].gy < vi.gy ||
+          (vi.matches[i].gy == vi.gy && vi.matches[i].x1 < vi.gx)) {
+        best = i;
+        break;
+      }
+    }
+    if (best < 0)
+      best = vi.nmatches - 1;
+  }
+  vi.active_match = best;
+  vi.gx = vi.matches[best].x1;
+  vi.gy = vi.matches[best].gy;
+  vireveal();
+  viclamp();
+  if (vi.sel_active)
+    visyncsel();
+  tfulldirt();
+}
+
+static void vistartsearch(int forward, int from_vi) {
+  if (vi.search_prompt)
+    return;
+  vi.saved_gx = vi.gx;
+  vi.saved_gy = vi.gy;
+  vi.saved_scr = term.scr;
+  vi.saved_active_match = vi.active_match;
+  vi.saved_last_dir = vi.last_dir;
+  strncpy(vi.saved_pattern, vi.pattern, VI_PAT_MAX - 1);
+  vi.saved_pattern[VI_PAT_MAX - 1] = '\0';
+  vi.search_prompt = 1;
+  vi.search_forward = forward;
+  vi.search_from_vi = from_vi;
+  vi.input_len = 0;
+  vi.input[0] = '\0';
+  vi.pattern[0] = '\0';
+  vi.hist_pos = -1;
+  vi.hist_saved[0] = '\0';
+  vi.active_match = -1;
+  viinvalidate();
+  tfulldirt();
+}
+
+static void vipromptchanged(void) {
+  vi.pattern[0] = '\0';
+  if (vi.input_len > 0) {
+    strncpy(vi.pattern, vi.input, VI_PAT_MAX - 1);
+    vi.pattern[VI_PAT_MAX - 1] = '\0';
+  }
+  vi.gx = vi.saved_gx;
+  vi.gy = vi.saved_gy;
+  visetscr(vi.saved_scr);
+  viinvalidate();
+  if (vi.input_len > 0) {
+    vi.last_dir = vi.search_forward > 0 ? 1 : -1;
+    virebuildmatches();
+    visearch_select(vi.search_forward > 0);
+  }
+  tfulldirt();
+}
+
+static void vipromptappend(const char *buf, int len) {
+  if (len <= 0)
+    return;
+  if (vi.input_len + len >= VI_PAT_MAX)
+    len = VI_PAT_MAX - 1 - vi.input_len;
+  if (len <= 0)
+    return;
+  memcpy(vi.input + vi.input_len, buf, len);
+  vi.input_len += len;
+  vi.input[vi.input_len] = '\0';
+  vipromptchanged();
+}
+
+static void vipromptbackspace(void) {
+  if (vi.input_len == 0)
+    return;
+  vi.input_len--;
+  while (vi.input_len > 0 && (vi.input[vi.input_len] & 0xc0) == 0x80)
+    vi.input_len--;
+  vi.input[vi.input_len] = '\0';
+  vipromptchanged();
+}
+
+static void vipromptdelword(void) {
+  int i = vi.input_len;
+
+  while (i > 0 && vi.input[i - 1] == ' ')
+    i--;
+  while (i > 0 && vi.input[i - 1] != ' ')
+    i--;
+  vi.input_len = i;
+  vi.input[i] = '\0';
+  vipromptchanged();
+}
+
+static void vihistoryset(int pos) {
+  if (pos < 0) {
+    strncpy(vi.input, vi.hist_saved, VI_PAT_MAX - 1);
+    vi.input[VI_PAT_MAX - 1] = '\0';
+  } else {
+    strncpy(vi.input, vi.hist[pos], VI_PAT_MAX - 1);
+    vi.input[VI_PAT_MAX - 1] = '\0';
+  }
+  vi.input_len = strlen(vi.input);
+  vipromptchanged();
+}
+
+static void vihistoryprev(void) {
+  if (vi.hist_len == 0)
+    return;
+  if (vi.hist_pos == -1) {
+    strncpy(vi.hist_saved, vi.input, VI_PAT_MAX - 1);
+    vi.hist_saved[VI_PAT_MAX - 1] = '\0';
+    vi.hist_pos = vi.hist_len - 1;
+  } else if (vi.hist_pos > 0) {
+    vi.hist_pos--;
+  } else {
+    return;
+  }
+  vihistoryset(vi.hist_pos);
+}
+
+static void vihistorynext(void) {
+  if (vi.hist_pos == -1)
+    return;
+  if (vi.hist_pos < vi.hist_len - 1) {
+    vi.hist_pos++;
+    vihistoryset(vi.hist_pos);
+  } else {
+    vi.hist_pos = -1;
+    vihistoryset(-1);
+  }
+}
+
+static void vicancelsearch(void) {
+  vi.search_prompt = 0;
+  strncpy(vi.pattern, vi.saved_pattern, VI_PAT_MAX - 1);
+  vi.pattern[VI_PAT_MAX - 1] = '\0';
+  vi.gx = vi.saved_gx;
+  vi.gy = vi.saved_gy;
+  vi.active_match = vi.saved_active_match;
+  vi.last_dir = vi.saved_last_dir;
+  term.scr = vi.saved_scr;
+  viinvalidate();
+  if (vi.pattern[0])
+    virebuildmatches();
+  if (vi.saved_active_match >= 0 && vi.saved_active_match < vi.nmatches)
+    vi.active_match = vi.saved_active_match;
+  tfulldirt();
+}
+
+static void viconfirmsearch(void) {
+  if (vi.input_len > 0) {
+    int i;
+    for (i = 0; i < vi.hist_len; i++)
+      if (strcmp(vi.hist[i], vi.input) == 0)
+        break;
+    if (i == vi.hist_len) {
+      if (vi.hist_len < VI_HIST_MAX) {
+        strncpy(vi.hist[vi.hist_len], vi.input, VI_PAT_MAX - 1);
+        vi.hist[vi.hist_len][VI_PAT_MAX - 1] = '\0';
+        vi.hist_len++;
+      } else {
+        memmove(vi.hist[0], vi.hist[1],
+                (VI_HIST_MAX - 1) * sizeof(vi.hist[0]));
+        strncpy(vi.hist[VI_HIST_MAX - 1], vi.input, VI_PAT_MAX - 1);
+        vi.hist[VI_HIST_MAX - 1][VI_PAT_MAX - 1] = '\0';
+      }
+    }
+    strncpy(vi.pattern, vi.input, VI_PAT_MAX - 1);
+    vi.pattern[VI_PAT_MAX - 1] = '\0';
+    vi.last_dir = vi.search_forward > 0 ? 1 : -1;
+  }
+  vi.search_prompt = 0;
+  vi.hist_pos = -1;
+  tfulldirt();
+}
+
+static int vipromptkey(KeySym ksym, const char *buf, int len,
+                       unsigned int state) {
+  int ctrl = (state & ControlMask) != 0;
+
+  if (ksym == XK_Escape || (ctrl && ksym == XK_c)) {
+    vicancelsearch();
+    return 1;
+  }
+  if (ksym == XK_Return || ksym == XK_KP_Enter) {
+    viconfirmsearch();
+    return 1;
+  }
+  if (ctrl && ksym == XK_u) {
+    vi.input_len = 0;
+    vi.input[0] = '\0';
+    vipromptchanged();
+    return 1;
+  }
+  if (ctrl && ksym == XK_w) {
+    vipromptdelword();
+    return 1;
+  }
+  if ((ctrl && ksym == XK_p) || ksym == XK_Up) {
+    vihistoryprev();
+    return 1;
+  }
+  if ((ctrl && ksym == XK_n) || ksym == XK_Down) {
+    vihistorynext();
+    return 1;
+  }
+  if (ksym == XK_BackSpace || ksym == XK_Delete) {
+    vipromptbackspace();
+    return 1;
+  }
+  if (ctrl || (state & Mod1Mask))
+    return 1;
+  if (len > 0 && (unsigned char)buf[0] >= 32 &&
+      (unsigned char)buf[0] != 127) {
+    vipromptappend(buf, len);
+    return 1;
+  }
+  return 1;
+}
+
+static void vi_sel_toggle(int type) {
+  if (vi.sel_active && vi.sel_type == type) {
+    viselclear();
+    tfulldirt();
+    return;
+  }
+  if (!vi.sel_active) {
+    viselstart(type);
+  } else {
+    vi.sel_type = type;
+    visyncsel();
+    tfulldirt();
+  }
+}
+
+static void vi_yank(int to_eol) {
+  int origx = vi.gx;
+
+  if (to_eol) {
+    int len = vilinelen_global(vi.gy);
+    int ex = MAX(0, len - 1);
+    if (vito_view(vi.gy) < 0 || vito_view(vi.gy) >= term.row) {
+      vireveal();
+      tfulldirt();
+    }
+    vi.sel_active = 1;
+    vi.sel_type = 0;
+    vi.sel_gx = vi.gx;
+    vi.sel_gy = vi.gy;
+    vi.gx = ex;
+    visyncsel();
+    vi.gx = origx;
+  } else {
+    if (!vi.sel_active)
+      return;
+    visyncsel();
+  }
+  {
+    char *s = getsel();
+    if (s) {
+      xsetsel(s);
+      xclipcopy();
+    }
+  }
+  vi.sel_active = 0;
+  selclear();
+  tfulldirt();
+}
+
+static void visemanticsearch(int forward) {
+  Line l = vigline(vi.gy);
+  int len = vilinelen_global(vi.gy);
+  int start = vi.gx, end = vi.gx;
+  int i;
+
+  while (start < len && viwordclass(l[start].u, 0) == 0)
+    start++;
+  if (start >= len) {
+    start = MIN(vi.gx, len - 1);
+    if (start < 0)
+      return;
+    while (start > 0 && viwordclass(l[start].u, 0) == 0)
+      start--;
+    if (viwordclass(l[start].u, 0) == 0)
+      return;
+  }
+  end = start;
+  while (end < len && viwordclass(l[end].u, 0) != 0)
+    end++;
+  if (start >= end)
+    return;
+  if (end - start >= VI_PAT_MAX)
+    end = start + VI_PAT_MAX - 1;
+  {
+    size_t off = 0;
+    for (i = start; i < end; i++) {
+      char tmp[UTF_SIZ];
+      size_t n = utf8encode(l[i].u ? l[i].u : ' ', tmp), j;
+      for (j = 0; j < n && off < VI_PAT_MAX - 1; j++)
+        vi.pattern[off++] = tmp[j];
+    }
+    vi.pattern[off] = '\0';
+  }
+  vi.last_dir = forward ? 1 : -1;
+  viinvalidate();
+  virebuildmatches();
+  if (!forward)
+    vi.gx = start;
+  visearch_select(forward);
+}
+
+static void vibracket(void) {
+  Line l = vigline(vi.gy);
+  int len = vilinelen_global(vi.gy);
+  int x = vi.gx, y = vi.gy;
+  Rune ch = l[x].u;
+  const char *opens = "([{<", *closes = ")]}>";
+  const char *p;
+  int idx = -1, forward, depth = 1;
+  Rune open, close;
+
+  if (ch < 128 && (p = strchr(opens, (int)ch))) {
+    idx = p - opens;
+    forward = 1;
+  } else if (ch < 128 && (p = strchr(closes, (int)ch))) {
+    idx = p - closes;
+    forward = 0;
+  } else {
+    for (x = vi.gx + 1; x < len; x++) {
+      if (l[x].u < 128 &&
+          (strchr(opens, (int)l[x].u) || strchr(closes, (int)l[x].u))) {
+        ch = l[x].u;
+        if ((p = strchr(opens, (int)ch))) {
+          idx = p - opens;
+          forward = 1;
+        } else {
+          p = strchr(closes, (int)ch);
+          idx = p - closes;
+          forward = 0;
+        }
+        break;
+      }
+    }
+    if (idx < 0)
+      return;
+  }
+  open = opens[idx];
+  close = closes[idx];
+  while (vistep(&x, &y, forward ? 1 : -1)) {
+    Rune c = vigline(y)[x].u;
+    if (forward) {
+      if (c == open)
+        depth++;
+      else if (c == close) {
+        depth--;
+        if (depth == 0) {
+          vi.gx = x;
+          vi.gy = y;
+          vireveal();
+          viclamp();
+          if (vi.sel_active)
+            visyncsel();
+          tfulldirt();
+          return;
+        }
+      }
+    } else {
+      if (c == close)
+        depth++;
+      else if (c == open) {
+        depth--;
+        if (depth == 0) {
+          vi.gx = x;
+          vi.gy = y;
+          vireveal();
+          viclamp();
+          if (vi.sel_active)
+            visyncsel();
+          tfulldirt();
+          return;
+        }
+      }
+    }
+  }
+}
+
+static void viparagraph(int dir) {
+  int y;
+
+  if (dir > 0) {
+    for (y = vi.gy + 1; y <= vimax(); y++) {
+      if (vilinelen_global(y) == 0) {
+        vi.gy = y;
+        vi.gx = 0;
+        vireveal();
+        viclamp();
+        if (vi.sel_active)
+          visyncsel();
+        tfulldirt();
+        return;
+      }
+    }
+  } else {
+    for (y = vi.gy - 1; y >= vimin(); y--) {
+      if (vilinelen_global(y) == 0) {
+        vi.gy = y;
+        vi.gx = 0;
+        vireveal();
+        viclamp();
+        if (vi.sel_active)
+          visyncsel();
+        tfulldirt();
+        return;
+      }
+    }
+  }
+}
+
+static void viopenurl(void) {
+  Line l = vigline(vi.gy);
+  int len = vilinelen_global(vi.gy);
+  char *str = xmalloc(len * UTF_SIZ + 1);
+  int *cols = xmalloc((len + 1) * sizeof(int));
+  size_t slen = 0;
+  int x;
+  static char URLCHARS[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+      "-._~:/?#@!$&'*+,;=%";
+  const char *starts[] = {"http://", "https://"};
+  int i;
+  char url[1024];
+
+  for (x = 0; x < len; x++) {
+    Rune u;
+    char tmp[UTF_SIZ];
+    size_t n, j;
+    if (l[x].mode & ATTR_WDUMMY)
+      continue;
+    u = l[x].u ? l[x].u : ' ';
+    n = utf8encode(u, tmp);
+    for (j = 0; j < n; j++) {
+      str[slen] = tmp[j];
+      cols[slen] = x;
+      slen++;
+    }
+  }
+  str[slen] = '\0';
+  cols[slen] = len;
+  url[0] = '\0';
+  for (i = 0; i < (int)(sizeof(starts) / sizeof(starts[0])); i++) {
+    const char *p = str;
+    while ((p = strstr(p, starts[i])) != NULL) {
+      const char *q = p;
+      while (*q && strchr(URLCHARS, *q))
+        q++;
+      {
+        size_t startoff = (size_t)(p - str), endoff = (size_t)(q - str);
+        int startcol = cols[startoff];
+        int endcol = cols[endoff - 1];
+        if (vi.gx >= startcol && vi.gx <= endcol) {
+          size_t n = MIN(endoff - startoff, sizeof(url) - 1);
+          memcpy(url, p, n);
+          url[n] = '\0';
+          break;
+        }
+      }
+      p = q;
+    }
+    if (url[0])
+      break;
+  }
+  free(str);
+  free(cols);
+  if (!url[0])
+    return;
+  {
+    pid_t p = fork();
+    if (p == 0) {
+      if (fork() != 0)
+        _exit(0);
+      setsid();
+      {
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) {
+          dup2(fd, 0);
+          dup2(fd, 1);
+          dup2(fd, 2);
+          if (fd > 2)
+            close(fd);
+        }
+      }
+      execlp("xdg-open", "xdg-open", url, (char *)NULL);
+      _exit(1);
+    } else if (p > 0) {
+      waitpid(p, NULL, 0);
+    }
+  }
+}
+
+static void vicenter(void) {
+  int scr = HISTSIZE + term.row / 2 - vi.gy;
+  visetscr(scr);
+  viclampview();
+  if (vi.sel_active)
+    visyncsel();
+  tfulldirt();
+}
+
+static void viclearorleave(void) {
+  viselclear();
+  vi.search_prompt = 0;
+  vi.active = 0;
+  term.scr = 0;
+  tfulldirt();
+}
+
+void vitoggle(const Arg *a) {
+  (void)a;
+  if (vi.active) {
+    viclearorleave();
+    return;
+  }
+  selclear();
+  vi.active = 1;
+  vi.search_prompt = 0;
+  vi.sel_active = 0;
+  term.scr = 0;
+  vi.gx = term.c.x;
+  vi.gy = HISTSIZE + term.c.y;
+  viclamp();
+  tfulldirt();
+}
+
+void searchforward(const Arg *a) {
+  (void)a;
+  if (!vi.active) {
+    vi.gx = term.c.x;
+    vi.gy = HISTSIZE + term.c.y;
+  }
+  vistartsearch(1, vi.active);
+}
+
+void searchbackward(const Arg *a) {
+  (void)a;
+  if (!vi.active) {
+    vi.gx = term.c.x;
+    vi.gy = HISTSIZE + term.c.y;
+  }
+  vistartsearch(-1, vi.active);
+}
+
+int vikey(KeySym ksym, const char *buf, int len, unsigned int state) {
+  int ctrl, alt;
+
+  if (!vi.active && !vi.search_prompt)
+    return 0;
+  if (vi.search_prompt)
+    return vipromptkey(ksym, buf, len, state);
+
+  if (vi.inline_pending) {
+    Rune ch = 0;
+    if (len > 0) {
+      size_t n = utf8decode(buf, &ch, len);
+      if (n == 0)
+        ch = (unsigned char)buf[0];
+    }
+    if (ch) {
+      vi.last_inline_char = ch;
+      vi.last_inline_dir = vi.inline_dir;
+      vi.last_inline_till = vi.inline_till;
+      viinline_find(ch, vi.inline_dir > 0, vi.inline_till);
+    }
+    vi.inline_pending = 0;
+    return 1;
+  }
+
+  ctrl = (state & ControlMask) != 0;
+  alt = (state & Mod1Mask) != 0;
+
+  if (ksym == XK_Escape) {
+    if (vi.sel_active)
+      viselclear();
+    else if (vi.search_prompt)
+      vicancelsearch();
+    tfulldirt();
+    return 1;
+  }
+
+  if (ctrl) {
+    switch (ksym) {
+    case XK_c:
+      viclearorleave();
+      return 1;
+    case XK_u:
+      viscroll(term.row / 2);
+      return 1;
+    case XK_d:
+      viscroll(-(term.row / 2));
+      return 1;
+    case XK_b:
+      viscroll(term.row);
+      return 1;
+    case XK_f:
+      viscroll(-term.row);
+      return 1;
+    case XK_y:
+      viscroll(1);
+      return 1;
+    case XK_e:
+      viscroll(-1);
+      return 1;
+    case XK_v:
+      vi_sel_toggle(2);
+      return 1;
+    default:
+      return 1;
+    }
+  }
+  if (alt) {
+    if (ksym == XK_v || ksym == XK_V) {
+      vi_sel_toggle(3);
+      return 1;
+    }
+    return 1;
+  }
+
+  switch (ksym) {
+  case XK_h:
+  case XK_Left:
+    vimove(-1, 0);
+    return 1;
+  case XK_l:
+  case XK_Right:
+    vimove(1, 0);
+    return 1;
+  case XK_j:
+  case XK_Down:
+    vimove(0, 1);
+    return 1;
+  case XK_k:
+  case XK_Up:
+    vimove(0, -1);
+    return 1;
+  case XK_0:
+  case XK_Home:
+    vi.gx = 0;
+    vireveal();
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  case XK_asciicircum: {
+    Line l = vigline(vi.gy);
+    int len = vilinelen_global(vi.gy), x = 0;
+    while (x < len && (l[x].u == ' ' || l[x].u == '\t'))
+      x++;
+    vi.gx = x < len ? x : 0;
+    vireveal();
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  }
+  case XK_dollar:
+  case XK_End: {
+    int len = vilinelen_global(vi.gy);
+    vi.gx = MAX(0, len - 1);
+    vireveal();
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  }
+  case XK_H: {
+    int top = MAX(vimin(), vitop());
+    vi.gy = top;
+    vi.gx = 0;
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  }
+  case XK_M: {
+    int top = MAX(vimin(), vitop());
+    int bot = MIN(vimax(), vitop() + term.row - 1);
+    vi.gy = (top + bot) / 2;
+    vi.gx = 0;
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  }
+  case XK_L: {
+    int bot = MIN(vimax(), vitop() + term.row - 1);
+    vi.gy = bot;
+    vi.gx = 0;
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  }
+  case XK_g:
+    vi.gy = vimin();
+    vi.gx = 0;
+    vireveal();
+    viclamp();
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  case XK_G:
+    vi.gy = vimax();
+    vi.gx = 0;
+    vireveal();
+    viclamp();
+    if (vi.sel_active)
+      visyncsel();
+    tfulldirt();
+    return 1;
+  case XK_z:
+    vicenter();
+    return 1;
+  case XK_w:
+    viwordmove('w', 1, 0);
+    return 1;
+  case XK_W:
+    viwordmove('w', 1, 1);
+    return 1;
+  case XK_b:
+    viwordmove('b', -1, 0);
+    return 1;
+  case XK_B:
+    viwordmove('b', -1, 1);
+    return 1;
+  case XK_e:
+    viwordmove('e', 1, 0);
+    return 1;
+  case XK_E:
+    viwordmove('e', 1, 1);
+    return 1;
+  case XK_f:
+  case XK_F:
+  case XK_t:
+  case XK_T:
+    vi.inline_pending = (int)ksym;
+    vi.inline_dir = (ksym == XK_f || ksym == XK_t) ? 1 : -1;
+    vi.inline_till = (ksym == XK_t || ksym == XK_T) ? 1 : 0;
+    return 1;
+  case XK_semicolon:
+    viinline_repeat(1);
+    return 1;
+  case XK_comma:
+    viinline_repeat(-1);
+    return 1;
+  case XK_asterisk:
+    visemanticsearch(1);
+    return 1;
+  case XK_numbersign:
+    visemanticsearch(-1);
+    return 1;
+  case XK_percent:
+    vibracket();
+    return 1;
+  case XK_braceleft:
+    viparagraph(-1);
+    return 1;
+  case XK_braceright:
+    viparagraph(1);
+    return 1;
+  case XK_slash:
+    vistartsearch(1, 1);
+    return 1;
+  case XK_question:
+    vistartsearch(-1, 1);
+    return 1;
+  case XK_n:
+    visearch_select(vi.last_dir >= 0);
+    return 1;
+  case XK_N:
+    visearch_select(vi.last_dir < 0);
+    return 1;
+  case XK_v:
+    vi_sel_toggle(0);
+    return 1;
+  case XK_V:
+    vi_sel_toggle(1);
+    return 1;
+  case XK_y:
+    vi_yank(0);
+    return 1;
+  case XK_Y:
+    vi_yank(1);
+    return 1;
+  case XK_Return:
+  case XK_KP_Enter:
+    viopenurl();
+    return 1;
+  case XK_i:
+    viclearorleave();
+    return 1;
+  default:
+    return 1;
+  }
+}
+
+int vimatchstyle(int x, int y) {
+  int gy, i;
+
+  if (!vi.pattern[0] || !vi.matches_valid)
+    return 0;
+  gy = y + HISTSIZE - term.scr;
+  for (i = 0; i < vi.nmatches; i++) {
+    if (vi.matches[i].gy == gy && x >= vi.matches[i].x1 &&
+        x <= vi.matches[i].x2)
+      return i == vi.active_match ? 2 : 1;
+  }
+  return 0;
+}
+
+int vicursor(int *x, int *y, Line *line) {
+  int vy;
+
+  if (!vi.active)
+    return 0;
+  vy = vito_view(vi.gy);
+  if (vy < 0 || vy >= term.row)
+    return 0;
+  *x = vi.gx;
+  LIMIT(*x, 0, term.col - 1);
+  *y = vy;
+  *line = vigline(vi.gy);
+  return 1;
+}
+
+static void vidrawprompt(void) {
+  int x, i;
+  size_t off = 0;
+  Line l;
+
+  if (!vi.search_prompt)
+    return;
+  if (!vipromptbuf || vipromptcols != term.col) {
+    free(vipromptbuf);
+    vipromptbuf = calloc(term.col, sizeof(Glyph));
+    if (!vipromptbuf)
+      return;
+    vipromptcols = term.col;
+  }
+  l = vipromptbuf;
+  for (x = 0; x < term.col; x++) {
+    l[x].u = ' ';
+    l[x].mode = 0;
+    l[x].fg = defaultfg;
+    l[x].bg = defaultbg;
+  }
+  x = 0;
+  if (x < term.col)
+    l[x++].u = vi.search_forward ? '/' : '?';
+  while (off < (size_t)vi.input_len && x < term.col) {
+    Rune r;
+    size_t n = utf8decode(vi.input + off, &r, vi.input_len - off);
+    if (n == 0)
+      n = 1;
+    l[x++].u = r;
+    off += n;
+  }
+  if (x < term.col) {
+    l[x].u = ' ';
+    l[x].mode = ATTR_REVERSE;
+  }
+  for (i = 0; i < term.col; i++)
+    l[i].mode |= 0;
+  xdrawline(l, 0, term.row - 1, term.col);
 }

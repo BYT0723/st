@@ -2311,6 +2311,14 @@ void xdrawline(Line line, int x1, int y1, int x2) {
         continue;
       if (selected(x, y1))
         new.mode ^= ATTR_REVERSE;
+      {
+        int vm = vimatchstyle(x, y1);
+        if (vm) {
+          new.mode ^= ATTR_REVERSE;
+          if (vm == 2)
+            new.mode |= ATTR_UNDERLINE;
+        }
+      }
       if (i > 0 && ATTRCMP(base, new)) {
         xdrawglyphfontspecs(specs, base, i, ox, y1, dmode);
         specs += i;
@@ -2481,13 +2489,17 @@ void kpress(XEvent *ev) {
     }
   }
 
-  /* 2. custom keys from config.h */
+  /* 2. vi mode and search prompt */
+  if (vikey(ksym, buf, len, e->state))
+    return;
+
+  /* 3. custom keys from config.h */
   if ((customkey = kmap(ksym, e->state))) {
     ttywrite(customkey, strlen(customkey), 1);
     return;
   }
 
-  /* 3. composed string from input method */
+  /* 4. composed string from input method */
   if (len == 0)
     return;
   if (len == 1 && e->state & Mod1Mask) {
