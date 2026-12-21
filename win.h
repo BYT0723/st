@@ -25,7 +25,7 @@ enum win_mode {
 
 void xbell(void);
 void xclipcopy(void);
-void xdrawcursor(int, int, Glyph, int, int, Glyph, Line, int);
+void xdrawcursor(int, int, Glyph);
 void xdrawline(Line, int, int, int);
 void xfinishdraw(void);
 void xloadcols(void);
@@ -37,6 +37,10 @@ void xsettitle(char *);
 const char *xdefaulttitle(void);
 int xgetwinpos(int *, int *);
 void xgetwinpixels(int *, int *, int *, int *);
+void xsixel_draw(int);
+int xsixel_clear(int);
+void xsixel_clear_all(void);
+int xsixel_dcs(const char *, size_t, int, int, int);
 void xgetdisplaysize(int *, int *);
 int xsetcursor(int);
 int xgetcursor(void);

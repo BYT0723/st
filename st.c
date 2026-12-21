@@ -1156,6 +1156,7 @@ void treset(void) {
   title_reset();
   osc_state_reset();
   kbd_reset();
+  xsixel_clear_all();
   term.c = (TCursor){{.mode = ATTR_NULL, .fg = defaultfg, .bg = defaultbg},
                      .x = 0,
                      .y = 0,
@@ -1231,6 +1232,8 @@ void tscrolldown(int orig, int n, int copyhist) {
   Line temp;
 
   LIMIT(n, 0, term.bot - orig + 1);
+  if (n > 0 && xsixel_clear(IS_SET(MODE_ALTSCREEN) ? 1 : 0))
+    tfulldirt();
 
   if (copyhist) {
     term.histi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
@@ -1260,6 +1263,8 @@ void tscrollup(int orig, int n, int copyhist) {
   Line temp;
 
   LIMIT(n, 0, term.bot - orig + 1);
+  if (n > 0 && xsixel_clear(IS_SET(MODE_ALTSCREEN) ? 1 : 0))
+    tfulldirt();
 
   if (copyhist) {
     term.histi = (term.histi + 1) % HISTSIZE;
@@ -1996,6 +2001,7 @@ void csihandle(void) {
       break;
     case 2: /* all */
       tclearregion(0, 0, term.col - 1, term.row - 1);
+      xsixel_clear(IS_SET(MODE_ALTSCREEN) ? 1 : 0);
       break;
     default:
       goto unknown;
@@ -2393,6 +2399,15 @@ static void dcsstring(const char *s, size_t len) {
     decqss(s + 2, len - 2);
   else if (len >= 2 && s[0] == '+' && s[1] == 'q')
     xtgettcap(s + 2, len - 2);
+  else {
+    int rows = xsixel_dcs(s, len, term.c.x, term.c.y,
+                          IS_SET(MODE_ALTSCREEN) ? 1 : 0);
+    if (rows > 0) {
+      int y = term.c.y + rows;
+      LIMIT(y, 0, term.row - 1);
+      tmoveto(0, y);
+    }
+  }
 }
 
 static void titlecopy(char *dst, const char *src) {
@@ -3375,11 +3390,16 @@ void draw(void) {
     virebuildmatches();
   drawregion(0, 0, term.col, term.row);
   vidrawprompt();
-  if (vicursor(&vx, &vy, &vline))
-    xdrawcursor(vx, vy, vline[vx], vx, vy, vline[vx], vline, term.col);
-  else if (term.scr == 0)
-    xdrawcursor(cx, term.c.y, term.line[term.c.y][cx], term.ocx, term.ocy,
-                term.line[term.ocy][term.ocx], term.line[term.ocy], term.col);
+  if (vicursor(&vx, &vy, &vline)) {
+    xdrawline(vline, 0, vy, term.col);
+    if (term.scr == 0)
+      xsixel_draw(IS_SET(MODE_ALTSCREEN) ? 1 : 0);
+    xdrawcursor(vx, vy, vline[vx]);
+  } else if (term.scr == 0) {
+    xdrawline(term.line[term.ocy], 0, term.ocy, term.col);
+    xsixel_draw(IS_SET(MODE_ALTSCREEN) ? 1 : 0);
+    xdrawcursor(cx, term.c.y, term.line[term.c.y][cx]);
+  }
   term.ocx = cx;
   term.ocy = term.c.y;
   xfinishdraw();

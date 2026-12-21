@@ -1,48 +1,95 @@
-# Implementation Plan: Keyboard Input Protocols — V3
+# Implementation Plan: Sixel Graphics — V4
 
-Source spec: `spec/SPEC-keyboard-protocols.md`
+Source spec: `spec/SPEC-sixel-graphics.md`
 
 ## Overview
 
-Add kitty keyboard protocol state/queries/encoding and xterm modifyOtherKeys on top of
-the existing X11 key input path. Legacy input stays unchanged when inactive. Work is
-split into parser/query state, kitty key encoding, and xterm modifyOtherKeys, each
-guarded by focused integration tests.
+Add Sixel (DCS) decoding and X11 rendering as the first terminal graphics slice.
+Sixel payloads are decoded into bounded RGBA buffers, stored per screen, and
+composited into the existing double-buffered X11 renderer. Kitty graphics and
+iTerm2 OSC 1337 images remain deferred.
 
 ## Architecture Decisions
 
-- Store kitty per-screen flags/stacks and global modifyOtherKeys level in `st.c` next to
-  CSI handling; expose query/setter/event helpers to `x.c` through `st.h`/`win.h`.
-- Add `KeyRelease` handling and `XkbSetDetectableAutoRepeat` in `x.c`; shortcuts and vi
-  dispatch remain ahead of the new encoder on press events only.
-- Keep modifiers/codepoint derivation in `x.c` using XKB keysyms and existing lookup
-  buffers; no config changes or dependencies.
+- Keep decoder, image storage, and lifecycle hooks in `st.c` and rendering in
+  `x.c`; no new source files, dependencies, or runtime options.
+- Use fixed limits from the spec (4096×4096, 4M pixels, 256 color registers,
+  16 stored images per screen) and reject/truncate oversized input safely.
+- Store decoded images per screen in a small fixed-size table (main/alt have
+  independent lists). Images are positioned at the cursor cell when decoded.
+- Composite images into `xw.buf` via XRender/X11 truecolor primitives before the
+  cursor is drawn, after restoring the old cursor line so images are not erased.
+- Clear active-screen images on ED 2 and text scrolling; clear both screens on
+  RIS/reset; clear all images on resize. No scrollback image persistence.
 
 ## Task List
 
-### Phase 1: State and Control Sequences
-- [x] Task 1: Implement kitty per-screen flags/stacks and query/update control sequences.
-- [x] Task 2: Implement xterm modifyOtherKeys set/reset/query control sequences.
-- [x] Checkpoint: parser/state tests pass and legacy tests stay green.
+### Phase 1: Decoder and basic rendering
 
-### Phase 2: Kitty Encoding
-- [x] Task 3: Enable KeyRelease/detectable auto-repeat tracking and kitty modifier/
-      functional key mapping.
-- [x] Task 4: Implement kitty CSI u/functional encoding flags 1,2,4,8,16,32 plus serials.
-- [x] Checkpoint: keyboard protocol integration test passes for kitty cases.
+- [x] Task 1: Add sixel DCS detection and bounded decoder (palette, RGB/HLS,
+      raster attributes, sixel data, repeat, `$`, `-`, transparency/background)
+      in `st.c`, storing decoded images per screen.
+  - Acceptance: DCS `...q...` is dispatched to sixel decoder; DECRQSS/XTGETTCAP
+    unchanged; malformed/oversized input is ignored/clamped safely; palette and
+    pixel data honor spec limits.
+  - Verification: `make` succeeds; basic sixel payload decodes without crash.
+  - Dependencies: None.
+  - Files: `st.c`, `st.h`.
+  - Scope: Medium.
 
-### Phase 3: xterm Encoding and Verification
-- [x] Task 5: Implement modifyOtherKeys levels 1-3 ordinary-key encoding and priority.
-- [x] Checkpoint: new keyboard test passes fully; full `tests/*.sh` suite passes.
+- [x] Task 2: Render stored images in the X11 pipeline at the cursor cell,
+      clipped to the text area, with transparency/opaque background handling and
+      cursor advanced to the row below the image.
+  - Acceptance: solid/multi-color images appear at expected pixels; P2=1 leaves
+    background transparent; P2=0/2 paints current background; cursor moves below
+    image; redraw/expose keeps image visible.
+  - Verification: `tests/sixel-check.sh` basic and color/transparency checks.
+  - Dependencies: Task 1.
+  - Files: `st.c`, `x.c`, `win.h`, `tests/sixel-check.sh`.
+  - Scope: Medium.
+
+### Checkpoint: Basic sixel
+
+- [x] `make clean && make` succeeds.
+- [x] Basic sixel rendering test passes.
+- [x] Existing DCS query behavior remains green.
+
+### Phase 2: Lifecycle and edge cases
+
+- [x] Task 3: Integrate screen lifecycle: independent main/alt image lists,
+      clear on ED 2, RIS/reset, text scroll, and resize; free buffers cleanly.
+  - Acceptance: ED 2 clears only active screen images; RIS clears both; alt/main
+    switch shows corresponding images; scroll and resize clear images; no leaks
+    or stale pixels.
+  - Verification: `tests/sixel-check.sh` lifecycle checks.
+  - Dependencies: Tasks 1-2.
+  - Files: `st.c`, `x.c`, `tests/sixel-check.sh`.
+  - Scope: Medium.
+
+- [x] Task 4: Complete malformed/oversized-input and clipping regression coverage,
+      then run full suite.
+  - Acceptance: malformed sixel, oversized image, edge clipping, and follow-up
+    DSR/text output work; all 15 existing tests plus sixel test pass.
+  - Verification: `tests/*.sh` full suite; `git diff --stat` review.
+  - Dependencies: Tasks 1-3.
+  - Files: `tests/sixel-check.sh`.
+  - Scope: Small.
+
+### Checkpoint: Complete
+
+- [x] All acceptance criteria met.
+- [x] Full test suite passes.
+- [x] Ready for review.
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
-|---|---|---|
-| X11 synthetic key events and auto-repeat differ under Xvfb | Medium | Use raw PTY helper, track pressed keycodes, test deterministic press/release and guarded repeat test |
-| Legacy shortcut/vi regressions | High | Early return when protocols inactive; run full existing suite |
-| xterm/kitty functional forms conflict | Medium | Keep explicit canonical forms from spec and byte-exact assertions |
+|------|--------|------------|
+| Large sixel payloads or dimensions exhaust memory | High | Enforce spec limits before/while allocating; reject oversized images. |
+| Cursor old-line redraw erases image pixels | Medium | Draw images after old-cursor line restoration and before new cursor. |
+| Lifecycle hooks miss a screen switch/clear path | Medium | Centralize clear helpers and hook ED2/RIS/scroll/resize/alt screen explicitly; test each path. |
+| X11 color/compositing differences | Medium | Use truecolor XRender/X11 path compatible with existing depth-32 pixmap; pixel-test with Xvfb. |
 
 ## Open Questions
 
-None; spec assumptions approved.
+None blocking; spec assumptions were approved.

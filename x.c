@@ -6,7 +6,9 @@
 #include <X11/Xft/Xft.h>
 #include <X11/Xlib.h>
 #include <X11/Xresource.h>
+#include <X11/Xutil.h>
 #include <X11/cursorfont.h>
+#include <X11/extensions/Xrender.h>
 #include <X11/keysym.h>
 #include <ctype.h>
 #include <errno.h>
@@ -782,10 +784,453 @@ void cresize(int width, int height) {
   ttyresize(win.tw, win.th);
 }
 
+#define SIXEL_MAX_W 4096
+#define SIXEL_MAX_H 4096
+#define SIXEL_MAX_PIXELS (4 * 1024 * 1024)
+#define SIXEL_MAX_REGS 256
+#define SIXEL_MAX_IMAGES 16
+
+typedef struct {
+  int used;
+  int w, h;
+  int col, row;
+  uint32_t *pix;
+  Pixmap pm;
+  Picture pic;
+} SixelImage;
+
+static SixelImage sixel_images[2][SIXEL_MAX_IMAGES];
+static const unsigned char sixel_default_palette[16][3] = {
+    {0, 0, 0},     {0, 0, 100},   {100, 0, 0},   {0, 100, 0},
+    {100, 0, 100}, {0, 100, 100}, {100, 100, 0}, {100, 100, 100},
+    {50, 50, 50},  {50, 50, 100}, {100, 50, 50}, {50, 100, 50},
+    {100, 50, 100}, {50, 100, 100}, {100, 100, 50}, {90, 90, 90},
+};
+
+static int sixel_clamp(int v, int lo, int hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+static unsigned char sixel_pct_byte(int v) {
+  return (unsigned char)((sixel_clamp(v, 0, 100) * 255 + 50) / 100);
+}
+
+static int sixel_parse_uint(const char **pp, const char *end, int *out) {
+  const char *p = *pp;
+  int v = 0, any = 0;
+
+  while (p < end && *p >= '0' && *p <= '9') {
+    any = 1;
+    if (v < 1000000)
+      v = v * 10 + (*p - '0');
+    p++;
+  }
+  *pp = p;
+  if (!any)
+    return 0;
+  *out = v;
+  return 1;
+}
+
+static int sixel_parse_params(const char **pp, const char *end, int *vals,
+                              int max) {
+  const char *p = *pp;
+  int n = 0;
+
+  while (n < max) {
+    int v = 0;
+    if (p < end && *p >= '0' && *p <= '9') {
+      if (!sixel_parse_uint(&p, end, &v))
+        break;
+    }
+    vals[n++] = v;
+    if (p < end && *p == ';') {
+      p++;
+      continue;
+    }
+    break;
+  }
+  *pp = p;
+  return n;
+}
+
+static int sixel_header(const char *s, size_t len, int *p1, int *p2, int *p3,
+                        const char **data, size_t *dlen) {
+  const char *p = s, *end = s + len;
+  int params[3] = {0, 0, 0}, n = 0;
+
+  while (p < end) {
+    if (*p == 'q') {
+      p++;
+      *p1 = params[0];
+      *p2 = params[1];
+      *p3 = params[2];
+      *data = p;
+      *dlen = (size_t)(end - p);
+      return 1;
+    }
+    int v = 0;
+    if (*p >= '0' && *p <= '9') {
+      if (!sixel_parse_uint(&p, end, &v))
+        return 0;
+    } else if (*p != ';') {
+      return 0;
+    }
+    if (n < 3)
+      params[n++] = v;
+    if (p < end && *p == ';') {
+      p++;
+      continue;
+    }
+    if (p < end && *p == 'q') {
+      p++;
+      *p1 = params[0];
+      *p2 = params[1];
+      *p3 = params[2];
+      *data = p;
+      *dlen = (size_t)(end - p);
+      return 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+static int sixel_scan(const char *s, size_t len, int *out_w, int *out_h) {
+  const char *p = s, *end = s + len;
+  int x = 0, y = 0, max_x = 0, max_y = 0;
+  int decl_w = 0, decl_h = 0, repeat = 0;
+
+  while (p < end) {
+    unsigned char c = (unsigned char)*p++;
+    if (c >= '?' && c <= '~') {
+      int r = repeat > 0 ? repeat : 1;
+      repeat = 0;
+      if (x < SIXEL_MAX_W) {
+        if (r > SIXEL_MAX_W - x)
+          r = SIXEL_MAX_W - x;
+        x += r;
+        if (x > max_x)
+          max_x = x;
+      }
+      if (y + 6 > SIXEL_MAX_H)
+        return 0;
+      if (y + 6 > max_y)
+        max_y = y + 6;
+    } else if (c == '!') {
+      int v;
+      repeat = sixel_parse_uint(&p, end, &v) ? v : 0;
+    } else if (c == '"') {
+      int vals[4] = {0, 0, 0, 0};
+      int n = sixel_parse_params(&p, end, vals, 4);
+      if (n >= 3 && vals[2] > 0)
+        decl_w = vals[2];
+      if (n >= 4 && vals[3] > 0)
+        decl_h = vals[3];
+    } else if (c == '#') {
+      int vals[5] = {0, 0, 0, 0, 0};
+      sixel_parse_params(&p, end, vals, 5);
+    } else if (c == '$') {
+      x = 0;
+    } else if (c == '-') {
+      x = 0;
+      y += 6;
+      if (y > SIXEL_MAX_H)
+        return 0;
+    }
+  }
+
+  int w = decl_w > 0 ? decl_w : max_x;
+  int h = decl_h > 0 ? decl_h : max_y;
+  if (w <= 0 || h <= 0 || w > SIXEL_MAX_W || h > SIXEL_MAX_H)
+    return 0;
+  if ((long long)w * h > SIXEL_MAX_PIXELS)
+    return 0;
+  *out_w = w;
+  *out_h = h;
+  return 1;
+}
+
+static uint32_t sixel_rgb(int r, int g, int b) {
+  return 0xFF000000U | ((uint32_t)sixel_pct_byte(r) << 16) |
+         ((uint32_t)sixel_pct_byte(g) << 8) | (uint32_t)sixel_pct_byte(b);
+}
+
+static double sixel_hue2rgb(double p, double q, double t) {
+  if (t < 0.0)
+    t += 1.0;
+  if (t > 1.0)
+    t -= 1.0;
+  if (t < 1.0 / 6.0)
+    return p + (q - p) * 6.0 * t;
+  if (t < 0.5)
+    return q;
+  if (t < 2.0 / 3.0)
+    return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+  return p;
+}
+
+static void sixel_hls_rgb(int hue, int light, int sat, uint8_t *r, uint8_t *g,
+                          uint8_t *b) {
+  double h = (double)sixel_clamp(hue, 0, 360) / 360.0;
+  double l = (double)sixel_clamp(light, 0, 100) / 100.0;
+  double s = (double)sixel_clamp(sat, 0, 100) / 100.0;
+  double rr, gg, bb;
+
+  if (h >= 1.0)
+    h -= 1.0;
+  if (s == 0.0) {
+    rr = gg = bb = l;
+  } else {
+    double q = l < 0.5 ? l * (1.0 + s) : l + s - l * s;
+    double p = 2.0 * l - q;
+    rr = sixel_hue2rgb(p, q, h + 1.0 / 3.0);
+    gg = sixel_hue2rgb(p, q, h);
+    bb = sixel_hue2rgb(p, q, h - 1.0 / 3.0);
+  }
+  *r = (uint8_t)(rr * 255.0 + 0.5);
+  *g = (uint8_t)(gg * 255.0 + 0.5);
+  *b = (uint8_t)(bb * 255.0 + 0.5);
+}
+
+static void sixel_palette_reset(uint32_t *pal) {
+  int i;
+  for (i = 0; i < SIXEL_MAX_REGS; i++) {
+    if (i < 16)
+      pal[i] = sixel_rgb(sixel_default_palette[i][0],
+                         sixel_default_palette[i][1],
+                         sixel_default_palette[i][2]);
+    else
+      pal[i] = 0xFF000000U;
+  }
+}
+
+static void sixel_decode(const char *s, size_t len, int w, int h, int transparent,
+                         uint32_t bg, uint32_t *pix, uint32_t *pal) {
+  const char *p = s, *end = s + len;
+  int x = 0, y = 0, repeat = 0, cur = 0;
+  size_t i;
+
+  for (i = 0; i < (size_t)w * (size_t)h; i++)
+    pix[i] = transparent ? 0U : bg;
+
+  while (p < end) {
+    unsigned char c = (unsigned char)*p++;
+    if (c >= '?' && c <= '~') {
+      int val = c - '?';
+      int r = repeat > 0 ? repeat : 1;
+      repeat = 0;
+      if (x < w && y < h) {
+        int n, bit;
+        if (r > w - x)
+          r = w - x;
+        for (n = 0; n < r; n++, x++) {
+          for (bit = 0; bit < 6; bit++) {
+            int py = y + bit;
+            if (py >= h)
+              break;
+            if (val & (1 << bit))
+              pix[(size_t)py * w + x] = pal[cur];
+            else if (!transparent)
+              pix[(size_t)py * w + x] = bg;
+          }
+        }
+      }
+    } else if (c == '!') {
+      int v;
+      repeat = sixel_parse_uint(&p, end, &v) ? v : 0;
+    } else if (c == '"') {
+      int vals[4] = {0, 0, 0, 0};
+      sixel_parse_params(&p, end, vals, 4);
+    } else if (c == '#') {
+      int vals[5] = {0, 0, 0, 0, 0};
+      int n = sixel_parse_params(&p, end, vals, 5);
+      if (n >= 1 && vals[0] >= 0 && vals[0] < SIXEL_MAX_REGS) {
+        int pc = vals[0];
+        if (n >= 2) {
+          int pu = vals[1];
+          if (pu == 2) {
+            pal[pc] = sixel_rgb(vals[2], vals[3], vals[4]);
+          } else if (pu == 1) {
+            uint8_t r, g, b;
+            sixel_hls_rgb(vals[2], vals[3], vals[4], &r, &g, &b);
+            pal[pc] = 0xFF000000U | ((uint32_t)r << 16) |
+                      ((uint32_t)g << 8) | (uint32_t)b;
+          }
+        }
+        cur = pc;
+      }
+    } else if (c == '$') {
+      x = 0;
+    } else if (c == '-') {
+      x = 0;
+      y += 6;
+      if (y > SIXEL_MAX_H)
+        y = SIXEL_MAX_H;
+    }
+  }
+}
+
+static int sixel_upload(SixelImage *im) {
+  XRenderPictFormat *fmt;
+  XImage *ximg;
+  GC gc;
+
+  fmt = XRenderFindStandardFormat(xw.dpy, PictStandardARGB32);
+  if (!fmt)
+    return 0;
+  im->pm = XCreatePixmap(xw.dpy, xw.win, im->w, im->h, 32);
+  if (!im->pm)
+    return 0;
+  ximg = XCreateImage(xw.dpy, xw.vis, 32, ZPixmap, 0, (char *)im->pix, im->w,
+                      im->h, 32, im->w * 4);
+  if (!ximg) {
+    XFreePixmap(xw.dpy, im->pm);
+    im->pm = 0;
+    return 0;
+  }
+  gc = XCreateGC(xw.dpy, im->pm, 0, NULL);
+  if (!gc) {
+    ximg->data = NULL;
+    XDestroyImage(ximg);
+    XFreePixmap(xw.dpy, im->pm);
+    im->pm = 0;
+    return 0;
+  }
+  XPutImage(xw.dpy, im->pm, gc, ximg, 0, 0, 0, 0, im->w, im->h);
+  XFreeGC(xw.dpy, gc);
+  ximg->data = NULL;
+  XDestroyImage(ximg);
+  im->pic = XRenderCreatePicture(xw.dpy, im->pm, fmt, 0, NULL);
+  if (!im->pic) {
+    XFreePixmap(xw.dpy, im->pm);
+    im->pm = 0;
+    return 0;
+  }
+  return 1;
+}
+
+int xsixel_dcs(const char *s, size_t len, int col, int row, int screen) {
+  int p1, p2, p3, w, h, i, slot = -1;
+  const char *data;
+  size_t dlen;
+  uint32_t *pix, pal[SIXEL_MAX_REGS];
+  uint32_t bg;
+  SixelImage *im;
+
+  if (screen < 0 || screen > 1)
+    return 0;
+  if (!sixel_header(s, len, &p1, &p2, &p3, &data, &dlen))
+    return 0;
+  (void)p1;
+  (void)p3;
+  if (!sixel_scan(data, dlen, &w, &h))
+    return 0;
+  for (i = 0; i < SIXEL_MAX_IMAGES; i++) {
+    if (!sixel_images[screen][i].used) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0)
+    return 0;
+  pix = xmalloc((size_t)w * (size_t)h * sizeof(uint32_t));
+  if (!pix)
+    return 0;
+  sixel_palette_reset(pal);
+  bg = 0xFF000000U | (uint32_t)(dc.col[defaultbg].pixel & 0xFFFFFF);
+  sixel_decode(data, dlen, w, h, p2 == 1, bg, pix, pal);
+  im = &sixel_images[screen][slot];
+  im->used = 1;
+  im->w = w;
+  im->h = h;
+  im->col = col;
+  im->row = row;
+  im->pix = pix;
+  im->pm = 0;
+  im->pic = 0;
+  if (!sixel_upload(im)) {
+    free(im->pix);
+    memset(im, 0, sizeof(*im));
+    return 0;
+  }
+  return (h + win.ch - 1) / win.ch;
+}
+
+void xsixel_draw(int screen) {
+  XRenderPictFormat *fmt;
+  Picture dst;
+  int i;
+
+  if (screen < 0 || screen > 1 || !xw.dpy || !xw.buf)
+    return;
+  for (i = 0; i < SIXEL_MAX_IMAGES; i++)
+    if (sixel_images[screen][i].used && sixel_images[screen][i].pic)
+      break;
+  if (i == SIXEL_MAX_IMAGES)
+    return;
+  fmt = XRenderFindVisualFormat(xw.dpy, xw.vis);
+  if (!fmt)
+    return;
+  dst = XRenderCreatePicture(xw.dpy, xw.buf, fmt, 0, NULL);
+  if (!dst)
+    return;
+  for (i = 0; i < SIXEL_MAX_IMAGES; i++) {
+    SixelImage *im = &sixel_images[screen][i];
+    int ix, iy, x0, y0, x1, y1;
+    if (!im->used || !im->pic)
+      continue;
+    ix = win.hborderpx + im->col * win.cw;
+    iy = win.vborderpx + im->row * win.ch;
+    x0 = MAX(ix, win.hborderpx);
+    y0 = MAX(iy, win.vborderpx);
+    x1 = MIN(ix + im->w, win.hborderpx + win.tw);
+    y1 = MIN(iy + im->h, win.vborderpx + win.th);
+    x0 = MAX(x0, 0);
+    y0 = MAX(y0, 0);
+    x1 = MIN(x1, win.w);
+    y1 = MIN(y1, win.h);
+    if (x0 >= x1 || y0 >= y1)
+      continue;
+    XRenderComposite(xw.dpy, PictOpOver, im->pic, None, dst, x0 - ix, y0 - iy,
+                     0, 0, x0, y0, (unsigned)(x1 - x0),
+                     (unsigned)(y1 - y0));
+  }
+  XRenderFreePicture(xw.dpy, dst);
+}
+
+int xsixel_clear(int screen) {
+  int i, n = 0;
+
+  if (screen < 0 || screen > 1)
+    return 0;
+  for (i = 0; i < SIXEL_MAX_IMAGES; i++) {
+    SixelImage *im = &sixel_images[screen][i];
+    if (!im->used)
+      continue;
+    if (xw.dpy) {
+      if (im->pic)
+        XRenderFreePicture(xw.dpy, im->pic);
+      if (im->pm)
+        XFreePixmap(xw.dpy, im->pm);
+    }
+    free(im->pix);
+    memset(im, 0, sizeof(*im));
+    n++;
+  }
+  return n;
+}
+
+void xsixel_clear_all(void) {
+  xsixel_clear(0);
+  xsixel_clear(1);
+}
+
 void xresize(int col, int row) {
   win.tw = col * win.cw;
   win.th = row * win.ch;
 
+  xsixel_clear_all();
   XFreePixmap(xw.dpy, xw.buf);
   xw.buf = XCreatePixmap(xw.dpy, xw.win, win.w, win.h, xw.depth);
   XftDrawChange(xw.draw, xw.buf);
@@ -2253,17 +2698,8 @@ void xdrawglyph(Glyph g, int x, int y) {
   xdrawglyphfontspecs(&spec, g, numspecs, x, y, DRAW_BG | DRAW_FG);
 }
 
-void xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og, Line line,
-                 int len) {
+void xdrawcursor(int cx, int cy, Glyph g) {
   Color drawcol;
-
-  /* remove the old cursor */
-  if (selected(ox, oy))
-    og.mode ^= ATTR_REVERSE;
-
-  /* Redraw the line where cursor was previously.
-   * It will restore the ligatures broken by the cursor. */
-  xdrawline(line, 0, oy, len);
 
   if (IS_SET(MODE_HIDE))
     return;
