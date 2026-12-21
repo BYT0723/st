@@ -673,8 +673,18 @@ void bmotion(XEvent *e) {
   mousesel(e, 0);
 }
 
+static const struct {
+  const char *name;
+  int x, y;
+} placements[] = {
+    {"top-left", -1, -1},   {"top", 0, -1},    {"top-right", 1, -1},
+    {"left", -1, 0},        {"center", 0, 0},  {"right", 1, 0},
+    {"bottom-left", -1, 1}, {"bottom", 0, 1},  {"bottom-right", 1, 1},
+};
+
 void cresize(int width, int height) {
-  int col, row;
+  int col, row, align_x = 0, align_y = 0;
+  size_t i;
 
   if (width != 0)
     win.w = width;
@@ -686,8 +696,29 @@ void cresize(int width, int height) {
   col = MAX(1, col);
   row = MAX(1, row);
 
-  win.hborderpx = (win.w - col * win.cw) / 2;
-  win.vborderpx = (win.h - row * win.ch) / 2;
+  for (i = 0; i < LEN(placements); i++) {
+    if (!strcmp(placement_strategy, placements[i].name)) {
+      align_x = placements[i].x;
+      align_y = placements[i].y;
+      break;
+    }
+  }
+  if (i == LEN(placements))
+    die("invalid placement_strategy: %s\n", placement_strategy);
+
+  if (align_x < 0)
+    win.hborderpx = borderpx;
+  else if (align_x > 0)
+    win.hborderpx = win.w - borderpx - col * win.cw;
+  else
+    win.hborderpx = (win.w - col * win.cw) / 2;
+
+  if (align_y < 0)
+    win.vborderpx = borderpx;
+  else if (align_y > 0)
+    win.vborderpx = win.h - borderpx - row * win.ch;
+  else
+    win.vborderpx = (win.h - row * win.ch) / 2;
 
   tresize(col, row);
   xresize(col, row);

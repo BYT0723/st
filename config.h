@@ -19,6 +19,13 @@ static char *font2[] = {
 static int borderpx = 0;
 
 /*
+ * Placement of the cell grid when the window is not an exact multiple of the
+ * cell size: top-left, top, top-right, left, center, right, bottom-left,
+ * bottom, bottom-right (same semantics as kitty's placement_strategy)
+ */
+static char *placement_strategy = "top";
+
+/*
  * What program is execed by st depends of these precedence rules:
  * 1: program passed with -e
  * 2: scroll and/or utmp
