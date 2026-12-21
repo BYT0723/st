@@ -123,7 +123,7 @@ char *termname = "st";
 unsigned int tabspaces = 4;
 
 /* bg opacity */
-float alpha = 0.85;
+float alpha = 0.9;
 
 /*
  * Default shape of cursor
