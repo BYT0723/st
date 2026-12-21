@@ -80,6 +80,7 @@ def drain():
 old = termios.tcgetattr(0)
 try:
     tty.setraw(0)
+    results.append(('term_env', os.environ.get('TERM', '').encode()))
 
     query('da1', b'\x1b[c')
     query('da1_0', b'\x1b[0c')
@@ -369,8 +370,9 @@ def xt_fail(name):
     return b'\x1bP0+r' + hx(name.encode()) + b'\x1b\\'
 
 
-expect('xtgettcap_tn', xt_ok('TN', b'st'))
-expect('xtgettcap_name', xt_ok('name', b'st'))
+expect('term_env', b'st-256color')
+expect('xtgettcap_tn', xt_ok('TN', b'st-256color'))
+expect('xtgettcap_name', xt_ok('name', b'st-256color'))
 expect('xtgettcap_su', xt_bool('Su'))
 expect('xtgettcap_smulx', xt_ok('Smulx', b'\x1b[4:%p1%dm'))
 expect('xtgettcap_setulc', xt_ok('Setulc', b'\x1b[58:2::%p1%d:%p2%d:%p3%dm'))
@@ -390,7 +392,7 @@ expect('xtgettcap_ms', xt_ok('Ms', b'\x1b]52;%p1%s;%p2%s\x07'))
 expect('xtgettcap_se', xt_ok('Se', b'\x1b[2 q'))
 expect('xtgettcap_ss', xt_ok('Ss', b'\x1b[%p1%d q'))
 expect('xtgettcap_unknown', xt_fail('foo'))
-expect('xtgettcap_multi', xt_ok('TN', b'st') + xt_ok('Co', b'256') +
+expect('xtgettcap_multi', xt_ok('TN', b'st-256color') + xt_ok('Co', b'256') +
        xt_bool('RGB') + xt_fail('foo'))
 for name in ('xtgettcap_odd', 'xtgettcap_badhex', 'xtgettcap_empty',
              'xtgettcap_trailing'):

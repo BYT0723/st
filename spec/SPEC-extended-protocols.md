@@ -93,7 +93,7 @@ Extend the static table (no system terminfo lookup) with values matching this fo
 
 | Name(s) | Value |
 | --- | --- |
-| `TN`, `name` | `termname` (`"st"`) |
+| `TN`, `name` | `termname` (`"st-256color"`) |
 | `Co`, `colors` | `"256"` |
 | `RGB`, `Tc` | boolean (empty value) |
 | `Su` | boolean (empty value; underline color supported) |
