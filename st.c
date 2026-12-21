@@ -1815,6 +1815,8 @@ void csihandle(void) {
     if (csiescseq.priv && csiescseq.arg[0] == 996) {
       len = snprintf(buf, sizeof(buf), "\033[?997;%dn", xcolorscheme());
       ttywrite(buf, len, 0);
+    } else if (csiescseq.arg[0] == 5) {
+      ttywrite("\033[0n", 4, 0);
     } else if (csiescseq.arg[0] == 6) {
       len =
           snprintf(buf, sizeof(buf), "\033[%i;%iR", term.c.y + 1, term.c.x + 1);
