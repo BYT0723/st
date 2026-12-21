@@ -951,6 +951,14 @@ int xgetcolor(int x, unsigned short *r, unsigned short *g, unsigned short *b) {
   return 0;
 }
 
+int xcolorscheme(void) {
+  XRenderColor *c = &dc.col[defaultbg].color;
+  unsigned long luma =
+      299UL * c->red + 587UL * c->green + 114UL * c->blue;
+
+  return luma / 1000 > 0x8000 ? 2 : 1;
+}
+
 static void loadcursorresources(void) {
   XrmDatabase xrdb;
   char *resm, *theme = NULL, *s;
@@ -1041,6 +1049,8 @@ static void reloadcursors(void) {
 }
 
 static void reloadtheme(void) {
+  int scheme = xcolorscheme(), newscheme;
+
   xloadtheme();
   xloadcols();
   loadcursorresources();
@@ -1049,6 +1059,9 @@ static void reloadtheme(void) {
   XSetWindowBorder(xw.dpy, xw.win, dc.col[defaultbg].pixel);
   XSetForeground(xw.dpy, dc.gc, dc.col[defaultbg].pixel);
   redraw();
+  newscheme = xcolorscheme();
+  if (newscheme != scheme)
+    ttynotifycolorscheme(newscheme);
 }
 
 /*

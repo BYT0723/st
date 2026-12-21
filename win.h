@@ -31,6 +31,7 @@ void xfinishdraw(void);
 void xloadcols(void);
 int xsetcolorname(int, const char *);
 int xgetcolor(int, unsigned short *, unsigned short *, unsigned short *);
+int xcolorscheme(void);
 void xseticontitle(char *);
 void xsettitle(char *);
 int xsetcursor(int);

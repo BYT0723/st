@@ -57,6 +57,7 @@ enum term_mode {
   MODE_ECHO = 1 << 4,
   MODE_PRINT = 1 << 5,
   MODE_UTF8 = 1 << 6,
+  MODE_COLORSCHEME = 1 << 7,
 };
 
 enum cursor_movement { CURSOR_SAVE, CURSOR_LOAD };
@@ -828,6 +829,16 @@ void ttywrite(const char *s, size_t n, int may_echo) {
   }
 }
 
+void ttynotifycolorscheme(int scheme) {
+  char buf[32];
+  int len;
+
+  if (!IS_SET(MODE_COLORSCHEME) || scheme < 1 || scheme > 2)
+    return;
+  len = snprintf(buf, sizeof(buf), "\033[?997;%dn", scheme);
+  ttywrite(buf, len, 0);
+}
+
 void ttywriteraw(const char *s, size_t n) {
   fd_set wfd, rfd;
   ssize_t r;
@@ -1536,6 +1547,9 @@ void tsetmode(int priv, int set, const int *args, int narg) {
       case 2004: /* 2004: bracketed paste mode */
         xsetmode(set, MODE_BRCKTPASTE);
         break;
+      case 2031: /* 2031: color-scheme updates */
+        MODBIT(term.mode, set, MODE_COLORSCHEME);
+        break;
       /* Not implemented mouse modes. See comments there. */
       case 1001: /* mouse highlight mode; can hang the
                     terminal by design when implemented. */
@@ -1746,7 +1760,10 @@ void csihandle(void) {
     tsetattr(csiescseq.arg, csiescseq.narg);
     break;
   case 'n': /* DSR – Device Status Report (cursor position) */
-    if (csiescseq.arg[0] == 6) {
+    if (csiescseq.priv && csiescseq.arg[0] == 996) {
+      len = snprintf(buf, sizeof(buf), "\033[?997;%dn", xcolorscheme());
+      ttywrite(buf, len, 0);
+    } else if (csiescseq.arg[0] == 6) {
       len =
           snprintf(buf, sizeof(buf), "\033[%i;%iR", term.c.y + 1, term.c.x + 1);
       ttywrite(buf, len, 0);
@@ -1767,6 +1784,14 @@ void csihandle(void) {
     break;
   case 'u': /* DECRC -- Restore cursor position (ANSI.SYS) */
     tcursor(CURSOR_LOAD);
+    break;
+  case '$':
+    if (csiescseq.priv && csiescseq.arg[0] == 2031 &&
+        csiescseq.mode[1] == 'p') {
+      len = snprintf(buf, sizeof(buf), "\033[?2031;%d$y",
+                     IS_SET(MODE_COLORSCHEME) ? 1 : 2);
+      ttywrite(buf, len, 0);
+    }
     break;
   case ' ':
     switch (csiescseq.mode[1]) {
