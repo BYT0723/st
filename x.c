@@ -601,6 +601,8 @@ void selnotify(XEvent *e) {
        * Deleting the property is the transfer start signal.
        */
       XDeleteProperty(xw.dpy, xw.win, (int)property);
+      if (data)
+        XFree(data);
       continue;
     }
 
@@ -1437,6 +1439,21 @@ int xloadcolor(int i, const char *name, Color *ncolor) {
   return XftColorAllocName(xw.dpy, xw.vis, xw.cmap, name, ncolor);
 }
 
+static void applybgalpha(Color *c) {
+  unsigned long rgb = c->pixel & 0x00FFFFFF;
+  unsigned char a = (unsigned char)(0xff * alpha);
+  unsigned char r = (rgb >> 16) & 0xff;
+  unsigned char g = (rgb >> 8) & 0xff;
+  unsigned char b = rgb & 0xff;
+  unsigned char pr = (unsigned char)((unsigned int)r * a / 255);
+  unsigned char pg = (unsigned char)((unsigned int)g * a / 255);
+  unsigned char pb = (unsigned char)((unsigned int)b * a / 255);
+
+  c->color.alpha = (unsigned short)(0xffff * alpha);
+  c->pixel = ((unsigned long)a << 24) | ((unsigned long)pr << 16) |
+             ((unsigned long)pg << 8) | pb;
+}
+
 void xloadcols(void) {
   int i;
   static int loaded;
@@ -1461,20 +1478,7 @@ void xloadcols(void) {
   /* set alpha value of bg color */
   if (opt_alpha)
     alpha = strtof(opt_alpha, NULL);
-  dc.col[defaultbg].color.alpha = (unsigned short)(0xffff * alpha);
-  {
-    unsigned long rgb = dc.col[defaultbg].pixel & 0x00FFFFFF;
-    unsigned char a = (unsigned char)(0xff * alpha);
-    unsigned char r = (rgb >> 16) & 0xff;
-    unsigned char g = (rgb >> 8) & 0xff;
-    unsigned char b = rgb & 0xff;
-    unsigned char pr = (unsigned char)((unsigned int)r * a / 255);
-    unsigned char pg = (unsigned char)((unsigned int)g * a / 255);
-    unsigned char pb = (unsigned char)((unsigned int)b * a / 255);
-    dc.col[defaultbg].pixel = ((unsigned long)a << 24) |
-                              ((unsigned long)pr << 16) |
-                              ((unsigned long)pg << 8) | pb;
-  }
+  applybgalpha(&dc.col[defaultbg]);
   loaded = 1;
 }
 
@@ -1486,6 +1490,8 @@ int xsetcolorname(int x, const char *name) {
 
   if (!xloadcolor(x, name, &ncolor))
     return 1;
+  if (x == (int)defaultbg)
+    applybgalpha(&ncolor);
 
   XftColorFree(xw.dpy, xw.vis, xw.cmap, &dc.col[x]);
   dc.col[x] = ncolor;
@@ -3016,6 +3022,11 @@ int xgetcursor(void) { return win.cursor; }
 void xseturgency(int add) {
   XWMHints *h = XGetWMHints(xw.dpy, xw.win);
 
+  if (!h) {
+    h = XAllocWMHints();
+    if (!h)
+      return;
+  }
   MODBIT(h->flags, add, XUrgencyHint);
   XSetWMHints(xw.dpy, xw.win, h);
   XFree(h);

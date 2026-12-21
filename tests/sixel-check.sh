@@ -224,6 +224,13 @@ try:
     step('overwrite_text', b'\x1b[1;1H ')
     wait_go('overwrite_text.done')
 
+    # 6c. Erase line clears overlapping sixel image.
+    step('el_draw', hide + clear + home +
+         b'\x1bPq#1;2;100;0;0#1!4~\x1b\\')
+    wait_go('el_draw.done')
+    step('el_clear', b'\x1b[1;1H\x1b[K')
+    wait_go('el_clear.done')
+
     # 7. Text scroll moves the image with its line into scrollback.
     step('scroll_draw', home + b'\x1bPq#1;2;100;0;0#1!4~\x1b\\')
     wait_go('scroll_draw.done')
@@ -349,7 +356,7 @@ wait_ready back_main
 expect_pixel 1 1 ff0000 "main screen image restored"
 release back_main.done
 wait_ready alt_again
-expect_pixel 1 1 00ff00 "alt screen image restored"
+expect_pixel 1 1 171822 "alt screen image cleared on leave"
 release alt_again.done
 wait_ready ris
 expect_pixel 1 1 171822 "RIS clears main image"
@@ -381,6 +388,14 @@ wait_ready overwrite_text
 expect_pixel 1 1 171822 "text overwrite clears overlapping image"
 release overwrite_text.done
 echo "PASS: text overwrite clears overlapping sixel image"
+
+wait_ready el_draw
+expect_pixel 1 1 ff0000 "image before erase line"
+release el_draw.done
+wait_ready el_clear
+expect_pixel 1 1 171822 "erase line clears overlapping image"
+release el_clear.done
+echo "PASS: erase line clears overlapping sixel image"
 
 wait_ready scroll_draw
 expect_pixel 1 1 ff0000 "image before scroll"

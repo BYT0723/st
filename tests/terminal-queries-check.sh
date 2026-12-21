@@ -192,6 +192,14 @@ try:
     query('xtgettcap_badhex', b'\x1bP+qZZ\x1b\\')
     query('xtgettcap_empty', b'\x1bP+q\x1b\\')
     query('xtgettcap_trailing', b'\x1bP+q544E;\x1b\\')
+    longname = b'A' * 511
+    query('xtgettcap_long',
+          b'\x1bP+q' + longname.hex().encode() + b'\x1b\\')
+
+    send(b'\x1b]0;Base\x07')
+    os.write(1, b'\x1b]2;' + b'A' * (4 * 1024 * 1024 + 1024) + b'\x07')
+    time.sleep(0.5)
+    query('title_after_oversize', b'\x1b[20t')
 
     send(b'\x1b]0;Battle Title\x07')
     query('title_20_set', b'\x1b[20t')
@@ -220,6 +228,7 @@ try:
     send(b'\x1b[23;0t')
     query('title_21_ris_pop', b'\x1b[21t')
     query('xtwinops_18_after_ris', b'\x1b[18t')
+    query('rep_huge', b'x\x1b[999999999b\x1b[5n')
 
     with open(out, 'w') as f:
         for name, data in results:
@@ -300,6 +309,9 @@ expect('title_20_ris', b'\x1b]Lst\x1b\\')
 expect('title_21_ris', b'\x1b]lst\x1b\\')
 expect('title_21_ris_pop', b'\x1b]lst\x1b\\')
 expect('xtwinops_18_after_ris', b'\x1b[8;12;60t')
+expect('xtgettcap_long', b'\x1bP0+r\x1b\\')
+expect('title_after_oversize', b'\x1b]LBase\x1b\\')
+expect('rep_huge', b'\x1b[0n')
 
 import re
 

@@ -38,6 +38,7 @@
 #define ESC_ARG_SIZ 16
 #define CAR_PER_ARG 4
 #define STR_BUF_SIZ ESC_BUF_SIZ
+#define STR_BUF_MAX (4 * 1024 * 1024)
 #define STR_ARG_SIZ ESC_ARG_SIZ
 #define HISTSIZE 10000
 
@@ -166,6 +167,7 @@ typedef struct {
   size_t len; /* raw string length */
   char *args[STR_ARG_SIZ];
   int narg; /* nb of args */
+  int overflow;
 } STREscape;
 
 static void execsh(char *, char **);
@@ -780,7 +782,8 @@ void stty(char **args) {
   q = cmd + n;
   siz = sizeof(cmd) - n;
   for (p = args; p && (s = *p); ++p) {
-    if ((n = strlen(s)) > siz - 1)
+    n = strlen(s);
+    if (siz < 2 || n > siz - 2)
       die("stty parameter length too long\n");
     *q++ = ' ';
     memcpy(q, s, n);
@@ -1490,6 +1493,8 @@ void tclearregion(int x1, int y1, int x2, int y2) {
       gp->u = ' ';
       gp->link = 0;
     }
+    if (xsixel_clear_range(term.line, term.row, y, x1, x2))
+      tfulldirt();
   }
 }
 
@@ -1833,6 +1838,8 @@ void tsetmode(int priv, int set, const int *args, int narg) {
         alt = IS_SET(MODE_ALTSCREEN);
         if (alt) {
           tclearregion(0, 0, term.col - 1, term.row - 1);
+          if (xsixel_clear(1))
+            tfulldirt();
         }
         if (set ^ alt) /* set is always 1 or 0 */
           tswapscreen();
@@ -1967,6 +1974,15 @@ void csihandle(void) {
     break;
   case 'b': /* REP -- if last char is printable print it <n> more times */
     DEFAULT(csiescseq.arg[0], 1);
+    {
+      long long limit = (long long)term.col * term.row;
+      if (limit > INT_MAX)
+        limit = INT_MAX;
+      if (csiescseq.arg[0] < 1)
+        csiescseq.arg[0] = 1;
+      if (csiescseq.arg[0] > limit)
+        csiescseq.arg[0] = (int)limit;
+    }
     if (term.lastc)
       while (csiescseq.arg[0]-- > 0)
         tputc(term.lastc);
@@ -2350,7 +2366,14 @@ static void xtreply(const char *name, const char *value) {
   char out[1024];
   const char *prefix = value ? "\033P1+r" : "\033P0+r";
   size_t pos = 0, i;
+  size_t namelen = strlen(name);
+  size_t vallen = value ? strlen(value) : 0;
 
+  if (namelen > (sizeof(out) - 8) / 2 ||
+      (value && vallen > (sizeof(out) - 8 - 2 * namelen) / 2)) {
+    ttywrite("\033P0+r\033\\", 7, 0);
+    return;
+  }
   memcpy(out, prefix, 5);
   pos = 5;
   for (i = 0; name[i]; i++)
@@ -2563,6 +2586,8 @@ void strhandle(void) {
 
   term.esc &= ~(ESC_STR_END | ESC_STR);
   strescseq.buf[strescseq.len] = '\0';
+  if (strescseq.overflow)
+    return;
   if (strescseq.type == ']' && strescseq.len >= 2 &&
       strescseq.buf[0] == '8' && strescseq.buf[1] == ';') {
     tosc8(strescseq.buf + 2);
@@ -3043,24 +3068,19 @@ void tputc(Rune u) {
       term.esc |= ESC_STR_END;
       goto check_control_code;
     }
+    if (strescseq.overflow)
+      return;
 
     if (strescseq.len + len >= strescseq.siz) {
-      /*
-       * Here is a bug in terminals. If the user never sends
-       * some code to stop the str or esc command, then st
-       * will stop responding. But this is better than
-       * silently failing with unknown characters. At least
-       * then users will report back.
-       *
-       * In the case users ever get fixed, here is the code:
-       */
-      /*
-       * term.esc = 0;
-       * strhandle();
-       */
+      if (strescseq.siz >= STR_BUF_MAX) {
+        strescseq.overflow = 1;
+        return;
+      }
       if (strescseq.siz > (SIZE_MAX - UTF_SIZ) / 2)
         return;
       strescseq.siz *= 2;
+      if (strescseq.siz > STR_BUF_MAX)
+        strescseq.siz = STR_BUF_MAX;
       strescseq.buf = xrealloc(strescseq.buf, strescseq.siz);
     }
 
@@ -3286,12 +3306,18 @@ void drawregion(int x1, int y1, int x2, int y2) {
 }
 
 void draw(void) {
+  static Line *vis;
+  static int viscap;
   int cx = term.c.x, ocx = term.ocx, ocy = term.ocy;
   int vx, vy, y;
-  Line vline, vis[term.row];
+  Line vline;
 
   if (!xstartdraw())
     return;
+  if (term.row > viscap) {
+    vis = xrealloc(vis, term.row * sizeof(Line));
+    viscap = term.row;
+  }
 
   /* adjust cursor position */
   LIMIT(term.ocx, 0, term.col - 1);
@@ -3572,12 +3598,12 @@ void hbtransformsegment(XftFont *xfont, const Glyph *string,
   hb_shape(font, buffer, features, sizeof(features) / sizeof(hb_feature_t));
 
   /* Get new glyph info. */
-  hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buffer, NULL);
+  unsigned int count = 0;
+  hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buffer, &count);
 
-  /* Write new codepoints. */
+  /* Write new codepoints, bounded by the shaped glyph count. */
   for (int i = 0; i < length; i++) {
-    hb_codepoint_t gid = info[i].codepoint;
-    codepoints[start + i] = gid;
+    codepoints[start + i] = i < (int)count ? info[i].codepoint : 0;
   }
 
   /* Cleanup. */
@@ -3667,7 +3693,7 @@ static void virebuildmatches(void) {
   for (gy = vimin(); gy <= vimax(); gy++) {
     Line l = vigline(gy);
     char *buf = xmalloc(term.col * UTF_SIZ + 1);
-    int *map = xmalloc((term.col + 1) * sizeof(int));
+    int *map = xmalloc((term.col * UTF_SIZ + 1) * sizeof(int));
     size_t len = 0, off = 0;
     int x;
 
@@ -4440,7 +4466,7 @@ static void viopenurl(void) {
   Line l = vigline(vi.gy);
   int len = vilinelen_global(vi.gy);
   char *str = xmalloc(len * UTF_SIZ + 1);
-  int *cols = xmalloc((len + 1) * sizeof(int));
+  int *cols = xmalloc((len * UTF_SIZ + 1) * sizeof(int));
   size_t slen = 0;
   int x;
   static char URLCHARS[] =

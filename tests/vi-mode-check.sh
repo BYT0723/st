@@ -66,7 +66,7 @@ if mode == 'main':
         'alpha beta gamma',
         'delta epsilon zeta',
         '(abc) [def] {ghi}',
-        'http://example.com/path',
+        '你好 http://example.com/path',
         '',
         'para one',
         'para two',

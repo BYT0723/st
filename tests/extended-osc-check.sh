@@ -277,10 +277,10 @@ check('reset12', color(12, 0xc0c0, 0xcaca, 0xf5f5))
 check('theme10', color(10, 0xd1d1, 0xd2d2, 0xd3d3))
 check('theme11', color(11, 0xe1e1, 0xe2e2, 0xe3e3))
 check('theme12', color(12, 0xa1a1, 0xa2a2, 0xa3a3))
-if got.get('px_set') != bytes((0, 255, 0)):
+if got.get('px_set') != bytes((0, 229, 0)):
     raise SystemExit('FAIL: OSC 11 did not repaint background: %r' %
                      got.get('px_set'))
-if got.get('px_reset') != bytes((0x1a, 0x1b, 0x26)):
+if got.get('px_reset') != bytes((0x17, 0x18, 0x22)):
     raise SystemExit('FAIL: OSC 111 did not restore background: %r' %
                      got.get('px_reset'))
 print('PASS: OSC color set/query/reset and theme reload work')
