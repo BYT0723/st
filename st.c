@@ -1830,6 +1830,18 @@ void strhandle(void) {
       if (narg > 1)
         xsettitle(strescseq.args[1]);
       return;
+    case 10: /* foreground query */
+    case 11: /* background query */
+      if (narg > 1 && !strcmp(strescseq.args[1], "?")) {
+        unsigned short r, g, b;
+        char reply[64];
+        if (!xgetcolor(par == 10 ? defaultfg : defaultbg, &r, &g, &b)) {
+          snprintf(reply, sizeof(reply), "\033]%d;rgb:%04x/%04x/%04x\a",
+                   par, r, g, b);
+          ttywrite(reply, strlen(reply), 0);
+        }
+      }
+      return;
     case 52:
       if (narg > 2 && allowwindowops) {
         dec = base64dec(strescseq.args[2]);

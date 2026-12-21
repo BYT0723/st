@@ -941,6 +941,15 @@ int xsetcolorname(int x, const char *name) {
   return 0;
 }
 
+int xgetcolor(int x, unsigned short *r, unsigned short *g, unsigned short *b) {
+  if (x < 0 || x >= dc.collen)
+    return 1;
+  *r = dc.col[x].color.red;
+  *g = dc.col[x].color.green;
+  *b = dc.col[x].color.blue;
+  return 0;
+}
+
 static void loadcursorresources(void) {
   XrmDatabase xrdb;
   char *resm, *theme = NULL, *s;
