@@ -8,12 +8,12 @@
  *
  * font: see http://freedesktop.org/software/fontconfig/fontconfig-user.html
  */
-static char *font = "CaskaydiaCove Nerd Font:pixelsize=18:antialias=true;autohint=true";
+static char *font = "CaskaydiaCove Nerd Font:pixelsize=17:antialias=true;autohint=true";
 static char *font2[] = {
-    "Symbols Nerd Font Mono:pixelsize=18:antialias=true;autohint=true",
-    "Noto Sans Mono CJK SC:pixelsize=18:antialias=true;autohint=true",
-    // "Xiaolai Mono SC:pixelsize=18:antialias=true;autohint=true",
-    // "LXGW WenKai Mono:pixelsize=18:antialias=true;autohint=true",
+    "Symbols Nerd Font Mono:pixelsize=17:antialias=true;autohint=true",
+    "Noto Sans Mono CJK SC:pixelsize=17:antialias=true;autohint=true",
+    // "Xiaolai Mono SC:pixelsize=17:antialias=true;autohint=true",
+    // "LXGW WenKai Mono:pixelsize=17:antialias=true;autohint=true",
 };
 
 static int borderpx = 0;
@@ -23,7 +23,7 @@ static int borderpx = 0;
  * cell size: top-left, top, top-right, left, center, right, bottom-left,
  * bottom, bottom-right (same semantics as kitty's placement_strategy)
  */
-static char *placement_strategy = "top";
+static char *placement_strategy = "top-left";
 
 /*
  * What program is execed by st depends of these precedence rules:
