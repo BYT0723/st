@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-// set term color scheme
-#include "colorschemes/tokyonight_moon.h"
+// set fallback term colorscheme
+#include "colorschemes/tokyonight_night.h"
 
 /*
  * appearance
