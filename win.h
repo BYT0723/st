@@ -49,7 +49,6 @@ int xgetmode(unsigned int);
 void xsetpointermotion(int);
 int xgetdefaultcolor(int, unsigned short *, unsigned short *, unsigned short *);
 int xsetdefaultcolor(int, const char *);
-void xsetmousecursor(const char *);
 void xsetsel(char *);
 int xstartdraw(void);
 void xximspot(int, int);

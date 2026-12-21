@@ -177,7 +177,6 @@ static void csidump(void);
 static void csihandle(void);
 static void xtwinops(const int *, int);
 static void title_reset(void);
-static void osc_state_reset(void);
 static void title_push(int);
 static void title_pop(int);
 static void setwin_title(char *);
@@ -1155,7 +1154,6 @@ void treset(void) {
 
   linkreset();
   title_reset();
-  osc_state_reset();
   kbd_reset();
   xsixel_clear_all();
   term.c = (TCursor){{.mode = ATTR_NULL, .fg = defaultfg, .bg = defaultbg},
@@ -2529,116 +2527,6 @@ static void xtwinops(const int *args, int narg) {
   }
 }
 
-#define OSC_STATE_MAX 512
-static char osc_cwd[OSC_STATE_MAX];
-static char osc_prompt_mark;
-static int osc_prompt_exit;
-static int osc_prompt_exit_set;
-static int osc_progress_state;
-static int osc_progress_percent;
-
-static void osc_state_reset(void) {
-  osc_cwd[0] = '\0';
-  osc_prompt_mark = 0;
-  osc_prompt_exit = 0;
-  osc_prompt_exit_set = 0;
-  osc_progress_state = 0;
-  osc_progress_percent = -1;
-}
-
-static int parse_osc_uint(const char *s, int *out) {
-  unsigned long v = 0;
-
-  if (!s || !*s)
-    return 0;
-  for (; *s; s++) {
-    if (*s < '0' || *s > '9')
-      return 0;
-    if (v <= 1000000UL)
-      v = v * 10 + (unsigned long)(*s - '0');
-    if (v > 1000000UL)
-      v = 1000000UL;
-  }
-  *out = (int)v;
-  return 1;
-}
-
-static int parse_osc_int(const char *s, int *out) {
-  int neg = 0, v;
-
-  if (!s || !*s)
-    return 0;
-  if (*s == '-') {
-    neg = 1;
-    s++;
-  }
-  if (!parse_osc_uint(s, &v))
-    return 0;
-  *out = neg ? -v : v;
-  return 1;
-}
-
-static int valid_file_uri(const char *s) {
-  const char *p;
-
-  if (strncmp(s, "file://", 7) != 0)
-    return 0;
-  p = s + 7;
-  while (*p && *p != '/') {
-    if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f)
-      return 0;
-    p++;
-  }
-  if (*p != '/')
-    return 0;
-  for (; *p; p++)
-    if ((unsigned char)*p <= 0x1f || (unsigned char)*p == 0x7f)
-      return 0;
-  return 1;
-}
-
-static void osc_handle_state(int par, char **args, int narg) {
-  int st, pct;
-
-  if (par == 7) {
-    if (narg > 1 && strlen(args[1]) < sizeof(osc_cwd) &&
-        valid_file_uri(args[1]))
-      strcpy(osc_cwd, args[1]);
-    return;
-  }
-  if (par == 133) {
-    if (narg < 2 || !args[1][0] || args[1][1])
-      return;
-    if (args[1][0] != 'A' && args[1][0] != 'B' && args[1][0] != 'C' &&
-        args[1][0] != 'D')
-      return;
-    osc_prompt_mark = args[1][0];
-    osc_prompt_exit_set = 0;
-    if (args[1][0] == 'D' && narg > 2 && args[2][0] &&
-        parse_osc_int(args[2], &st)) {
-      osc_prompt_exit = st;
-      osc_prompt_exit_set = 1;
-    }
-    return;
-  }
-  if (par != 9 || narg < 3 || strcmp(args[1], "4") != 0)
-    return;
-  if (!parse_osc_uint(args[2], &st) || st < 0 || st > 4)
-    return;
-  pct = -1;
-  if (st == 1) {
-    if (narg < 4 || !parse_osc_uint(args[3], &pct))
-      return;
-  } else if (st == 2 || st == 4) {
-    if (narg > 3 && args[3][0] && !parse_osc_uint(args[3], &pct))
-      return;
-  }
-  if (pct > 100)
-    pct = 100;
-  osc_progress_state = st;
-  osc_progress_percent = pct;
-}
-
 void strhandle(void) {
   char *p = NULL, *dec;
   int j, narg, par;
@@ -2677,7 +2565,7 @@ void strhandle(void) {
     case 7:
     case 9:
     case 133:
-      osc_handle_state(par, strescseq.args, narg);
+    case 22:
       return;
     case 10: /* foreground */
     case 11: /* background */
@@ -2695,12 +2583,6 @@ void strhandle(void) {
           xsetdefaultcolor(par, strescseq.args[1]);
         }
       }
-      return;
-    case 22:
-      if (narg > 1)
-        xsetmousecursor(strescseq.args[1]);
-      else
-        xsetmousecursor("default");
       return;
     case 110: /* reset foreground */
     case 111: /* reset background */
@@ -3074,7 +2956,6 @@ int eschandle(uchar ascii) {
     treset();
     resettitle();
     xloadcols();
-    xsetmousecursor("default");
     break;
   case '=': /* DECPAM -- Application keypad */
     xsetmode(1, MODE_APPKEYPAD);

@@ -10,7 +10,8 @@ Fill the next tier of terminal ecosystem protocols deferred by V1:
 
 1. Version and window queries: `XTVERSION`, common read-only `XTWINOPS`.
 2. Broader `DECRQSS` and static `XTGETTCAP` tables.
-3. Shell/desktop OSC integrations: `OSC 7`, `OSC 133`, `OSC 9;4`, `OSC 12`, `OSC 22`.
+3. Shell/desktop OSC integrations: `OSC 12` runtime cursor color; `OSC 7`, `OSC 133`,
+   `OSC 9;4` and `OSC 22` are accepted as silent no-ops.
 4. Runtime color setting/reset: `OSC 10/11` set plus `110/111/112` resets.
 
 The goal is protocol compatibility for interactive CLI/TUI applications while keeping st's
@@ -116,33 +117,22 @@ Extend the static table (no system terminfo lookup) with values matching this fo
 
 ### 5. OSC 7 — current working directory
 
-- Accept `OSC 7 ; file://host/path ST/BEL` (and `file:///absolute/path`).
-- Validate the `file://` scheme and store a bounded copy of the URI as current cwd
-  state (useful for future tab/window features), reset on `RIS`.
-- Invalid, truncated, non-`file://`, or missing-path payloads are ignored silently: no
-  stderr unknown-OSC message and no terminal text output.
-- No UI or filesystem access is added.
+- `OSC 7` payloads are accepted and ignored silently: no cwd state is stored, no
+  filesystem access is performed, and no stderr or terminal text is produced.
+- Valid, invalid, truncated, or malformed payloads all behave the same way.
 
 ### 6. OSC 133 — semantic prompt markers
 
-- Accept `OSC 133 ; A|B|C|D [; params...] ST/BEL`, where optional params are
-  semicolon-separated `k=v` fields (`aid=`, `cl=`, etc.).
-- For `D`, an optional numeric exit status is stored. Store bounded last marker and
-  exit-status state; reset on `RIS`.
-- Unknown markers and malformed payloads are ignored silently. No prompt navigation UI
-  is added in this change.
+- `OSC 133` semantic prompt payloads are accepted and ignored silently: no marker or
+  exit status is stored, and no prompt navigation UI is added.
+- Unknown markers and malformed payloads are ignored silently.
 
 ### 7. OSC 9;4 — progress reporting
 
-- Accept `OSC 9 ; 4 ; state [; percent] ST/BEL`:
-  - `0` = clear (percent irrelevant)
-  - `1` = normal (percent required; numeric, clamped to `0..100`)
-  - `2` = error (percent optional; numeric, clamped)
-  - `3` = indeterminate (percent ignored)
-  - `4` = warning/paused (percent optional; numeric, clamped)
-- Store bounded progress state/percent; reset on `RIS`.
-- Missing/NaN percent for state `1`, unknown state, or malformed payload is ignored
-  silently (no stderr, no terminal text output). No progress UI is added.
+- `OSC 9;4` progress payloads are accepted and ignored silently: no progress state or
+  percent is stored, and no progress UI is added.
+- Unknown states and malformed payloads are ignored silently (no stderr, no terminal
+  text output).
 
 ### 8. OSC 10/11 setting and 110/111 resets
 
@@ -170,29 +160,14 @@ Extend the static table (no system terminfo lookup) with values matching this fo
 
 ### 10. OSC 22 mouse pointer shape
 
-- Accept `OSC 22 ; <name> ST/BEL`.
-- Recognized names map to X11 cursor font constants:
-  - `default` or empty -> reset to configured `mouseshape` (`XC_xterm` by default)
-  - `xterm`, `left_ptr`, `text`, `ibeam` -> `XC_xterm` / `XC_left_ptr` as appropriate
-  - `hand1` -> `XC_hand1`, `hand2` / `pointing_hand` / `pointer` -> `XC_hand2`
-  - `crosshair` -> `XC_crosshair`, `fleur` / `move` -> `XC_fleur`
-  - `X_cursor` -> `XC_X_cursor`
-  - `sb_h_double_arrow` / `sb_v_double_arrow` -> matching `XC_*`
-  - `watch`, `wait` -> `XC_watch`
-  - `question_arrow` -> `XC_question_arrow`
-  - `left_side`, `right_side`, `top_side`, `bottom_side` -> matching `XC_*`
-  - `top_left_corner`, `top_right_corner`, `bottom_left_corner`,
-    `bottom_right_corner` -> matching `XC_*`
-- Unknown names are ignored silently (current pointer shape stays).
-- If the pointer is currently visible (no typing blank), recreate/define the cursor
-  immediately; if hidden, the new shape becomes active on next pointer show. Cursor
-  theme reload recreates the selected shape. `RIS` resets to the configured default and
-  frees replaced cursors.
+- `OSC 22` pointer-shape payloads are accepted and ignored silently: no pointer
+  mapping or runtime cursor change is performed, and no stderr is produced.
+- The configured `mouseshape` remains the only pointer-shape source, including across
+  `RIS` and cursor-theme reloads.
 
 ## Success Criteria
 
 - `make clean && make` builds cleanly with no new warnings or dependencies.
-- Existing 13 test scripts still pass unchanged.
 - `tests/terminal-queries-check.sh` extended and passing:
   - XTVERSION exact `DCS >|st(0.8.4) ST` reply for `>q` and `>0q`, no reply for `>1q`.
   - XTWINOPS exact replies for 11, 13, 14, 15, 16, 18, 19 verified against Xvfb/window
@@ -202,18 +177,16 @@ Extend the static table (no system terminfo lookup) with values matching this fo
     invalid/roundtrip behavior unchanged.
   - XTGETTCAP all newly added names including boolean empty values, decimal dynamic
     `cols`/`lines`, multi-name responses, `name` alias, unknown/malformed failures.
-- New `tests/extended-osc-check.sh` (isolated display, default `:86`) passing:
+- `tests/extended-osc-check.sh` (isolated display, default `:86`) passing:
   - OSC 10/11/12 setting, querying (`?` exact RGB reply), 110/111/112 reset; rendered
     background pixel change for OSC 11 (and xrdb theme reload restores theme color);
     invalid color spec does not change query reply; existing palette/color tests
     unaffected.
-  - OSC 22: XFixes cursor image (or equivalent X11 cursor query) changes after selecting
-    a distinct shape (e.g. `hand2` / `crosshair`) and returns to default after empty or
-    `default`; hidden/visible behavior does not crash; RIS resets.
-  - OSC 7, OSC 133 (A/B/C/D params/exit), OSC 9;4 (states 0-4, clamp, malformed)
-    accepted with no visible output, no unknown-OSC stderr, and subsequent terminal
-    rendering/input continues working.
-- Full suite: `tests/*.sh` all PASS (13 existing + new).
+  - OSC 7, OSC 133 (A/B/C/D params/exit), OSC 9;4 (states 0-4, clamp, malformed), and
+    OSC 22 (valid/invalid names) accepted as silent no-ops with no visible output, no
+    unknown-OSC stderr, and subsequent terminal rendering/input continues working.
+    No XFixes or pointer-image assertions are required.
+- Full suite: `tests/*.sh` all PASS.
 
 ## Boundaries
 
@@ -235,17 +208,17 @@ Extend the static table (no system terminfo lookup) with values matching this fo
   parameter for indexed title stack access.
 - Persisting OSC 10/11/12/palette overrides in xrdb or across theme reloads.
 - Prompt navigation UI for OSC 133, progress UI for OSC 9;4, cwd UI for OSC 7.
-- OSC 22 arbitrary Xcursor theme file names beyond mapped X11 cursor names.
+- Runtime pointer-shape mapping via OSC 22 (configured `mouseshape` only).
 
 ## Open Questions
 
 None blocking. Assumptions requiring approval:
 
-1. `OSC 7`, `OSC 133`, and `OSC 9;4` are accepted and kept as bounded internal state
-   (reset on RIS) without any visible UI, since st has no tabs/prompt-navigation/progress
-   widgets.
-2. `OSC 22` maps a fixed documented set of X11 cursor font names to `XC_*` cursors (plus
-   reset-to-default); arbitrary Xcursor theme library lookups are deferred.
+1. `OSC 7`, `OSC 133`, `OSC 9;4`, and `OSC 22` are silently accepted as no-ops
+   (no stored state, no pointer mapping, no stderr) since st has no corresponding UI
+   and they are not a common baseline across mature terminals.
+2. Configured `mouseshape` remains the only pointer-shape source; no runtime X11
+   cursor mapping is maintained.
 3. `DECRQSS` additions report fixed truthful st state (`s` full-width margins, `t` rows,
    `$|` columns, `"q` unprotected); settings for unimplemented modes remain invalid.
 4. `XTWINOPS 15` reports the X display screen dimensions in pixels; `14/16/18/19/20/21`

@@ -1,83 +1,70 @@
-# Implementation Plan: Sixel Graphics — V4
+# Implementation Plan: Common Baseline Cleanup — V5
 
-Source spec: `spec/SPEC-sixel-graphics.md`
+Source spec: `spec/SPEC-common-baseline-cleanup.md`
 
 ## Overview
 
-Add Sixel (DCS) decoding and X11 rendering as the first terminal graphics slice.
-Sixel payloads are decoded into bounded RGBA buffers, stored per screen, and
-composited into the existing double-buffered X11 renderer. Kitty graphics and
-iTerm2 OSC 1337 images remain deferred.
+Remove non-common/consumerless protocol surface: drop OSC 22 pointer-shape
+mapping and convert OSC 7 / 133 / 9;4 from stored internal state to silent
+no-ops. Keep all other terminal behavior unchanged and update tests/spec notes.
 
 ## Architecture Decisions
 
-- Keep decoder, image storage, and lifecycle hooks in `st.c` and rendering in
-  `x.c`; no new source files, dependencies, or runtime options.
-- Use fixed limits from the spec (4096×4096, 4M pixels, 256 color registers,
-  16 stored images per screen) and reject/truncate oversized input safely.
-- Store decoded images per screen in a small fixed-size table (main/alt have
-  independent lists). Images are positioned at the cursor cell when decoded.
-- Composite images into `xw.buf` via XRender/X11 truecolor primitives before the
-  cursor is drawn, after restoring the old cursor line so images are not erased.
-- Clear active-screen images on ED 2 and text scrolling; clear both screens on
-  RIS/reset; clear all images on resize. No scrollback image persistence.
+- Delete removed helpers/state rather than leaving compatibility shims.
+- Keep OSC 7 / 133 / 9;4 / 22 dispatch cases as early `return` no-ops so they do
+  not reach the unknown-OSC stderr path.
+- `createpointer()` uses configured `mouseshape` directly; no runtime override.
+- Tests stop depending on XFixes/xdotool pointer assertions and verify silent
+  acceptance plus unchanged OSC color behavior.
 
 ## Task List
 
-### Phase 1: Decoder and basic rendering
+### Phase 1: Tests
 
-- [x] Task 1: Add sixel DCS detection and bounded decoder (palette, RGB/HLS,
-      raster attributes, sixel data, repeat, `$`, `-`, transparency/background)
-      in `st.c`, storing decoded images per screen.
-  - Acceptance: DCS `...q...` is dispatched to sixel decoder; DECRQSS/XTGETTCAP
-    unchanged; malformed/oversized input is ignored/clamped safely; palette and
-    pixel data honor spec limits.
-  - Verification: `make` succeeds; basic sixel payload decodes without crash.
+- [x] Task 1: Update `tests/extended-osc-check.sh` to remove OSC 22 pointer
+      assertions/XFixes dependency and cover OSC 7/133/9;4/22 silent acceptance.
+  - Acceptance: test script uses no XFixes; color set/query/reset/theme checks
+    remain; state/no-op sequences produce no stderr or visible disruption.
+  - Verification: script runs on current build; final assertions updated.
   - Dependencies: None.
-  - Files: `st.c`, `st.h`.
-  - Scope: Medium.
+  - Files: `tests/extended-osc-check.sh`.
+  - Scope: Small.
 
-- [x] Task 2: Render stored images in the X11 pipeline at the cursor cell,
-      clipped to the text area, with transparency/opaque background handling and
-      cursor advanced to the row below the image.
-  - Acceptance: solid/multi-color images appear at expected pixels; P2=1 leaves
-    background transparent; P2=0/2 paints current background; cursor moves below
-    image; redraw/expose keeps image visible.
-  - Verification: `tests/sixel-check.sh` basic and color/transparency checks.
+### Checkpoint: Test contract updated
+
+- [x] Extended OSC test script contains only common baseline assertions.
+
+### Phase 2: Cleanup
+
+- [x] Task 2: Remove OSC 22 cursor mapping from `x.c`, `win.h`, `st.c`.
+  - Acceptance: `xsetmousecursor`, `mouse_shape`, `mouse_shape_custom`,
+    `active_mouse_shape` gone; `createpointer()` uses `mouseshape`; OSC 22 and
+    RIS no longer touch pointer shape; OSC 22 silently accepted.
+  - Verification: build succeeds; grep confirms no removed references.
   - Dependencies: Task 1.
-  - Files: `st.c`, `x.c`, `win.h`, `tests/sixel-check.sh`.
+  - Files: `x.c`, `win.h`, `st.c`.
   - Scope: Medium.
 
-### Checkpoint: Basic sixel
-
-- [x] `make clean && make` succeeds.
-- [x] Basic sixel rendering test passes.
-- [x] Existing DCS query behavior remains green.
-
-### Phase 2: Lifecycle and edge cases
-
-- [x] Task 3: Integrate screen lifecycle: independent main/alt image lists,
-      clear on ED 2, RIS/reset, text scroll, and resize; free buffers cleanly.
-  - Acceptance: ED 2 clears only active screen images; RIS clears both; alt/main
-    switch shows corresponding images; scroll and resize clear images; no leaks
-    or stale pixels.
-  - Verification: `tests/sixel-check.sh` lifecycle checks.
-  - Dependencies: Tasks 1-2.
-  - Files: `st.c`, `x.c`, `tests/sixel-check.sh`.
+- [x] Task 3: Remove OSC 7 / 133 / 9;4 state storage and parser helpers from
+      `st.c`; keep silent no-op dispatch.
+  - Acceptance: state globals/helpers/`osc_state_reset` removed; OSC 7/133/9;4
+    still accepted without stderr; OSC 10/11/12 untouched.
+  - Verification: build succeeds; test suite passes.
+  - Dependencies: Task 2.
+  - Files: `st.c`.
   - Scope: Medium.
 
-- [x] Task 4: Complete malformed/oversized-input and clipping regression coverage,
-      then run full suite.
-  - Acceptance: malformed sixel, oversized image, edge clipping, and follow-up
-    DSR/text output work; all 15 existing tests plus sixel test pass.
-  - Verification: `tests/*.sh` full suite; `git diff --stat` review.
-  - Dependencies: Tasks 1-3.
-  - Files: `tests/sixel-check.sh`.
+- [x] Task 4: Update V2 spec notes to reflect removed state/pointer mapping.
+  - Acceptance: `spec/SPEC-extended-protocols.md` no longer claims OSC 7/133/9;4
+    state or OSC 22 mapping is active; delta spec status updated.
+  - Verification: docs review; `git diff --stat`.
+  - Dependencies: Tasks 2-3.
+  - Files: `spec/SPEC-extended-protocols.md`, `spec/SPEC-common-baseline-cleanup.md`.
   - Scope: Small.
 
 ### Checkpoint: Complete
 
-- [x] All acceptance criteria met.
+- [x] `make clean && make` succeeds.
 - [x] Full test suite passes.
 - [x] Ready for review.
 
@@ -85,11 +72,10 @@ iTerm2 OSC 1337 images remain deferred.
 
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Large sixel payloads or dimensions exhaust memory | High | Enforce spec limits before/while allocating; reject oversized images. |
-| Cursor old-line redraw erases image pixels | Medium | Draw images after old-cursor line restoration and before new cursor. |
-| Lifecycle hooks miss a screen switch/clear path | Medium | Centralize clear helpers and hook ED2/RIS/scroll/resize/alt screen explicitly; test each path. |
-| X11 color/compositing differences | Medium | Use truecolor XRender/X11 path compatible with existing depth-32 pixmap; pixel-test with Xvfb. |
+| Unknown OSC behavior changes for unrelated numbers | Low | Keep only cases 7/9/133/22 as no-ops; leave default path untouched. |
+| Removing pointer helpers breaks theme reload | Medium | Keep `createpointer`/`refreshcursor`/`reloadcursors`; use `mouseshape` directly. |
+| Removing state helpers leaves dangling declarations/calls | Low | Remove prototype and reset call; grep for removed symbols. |
 
 ## Open Questions
 
-None blocking; spec assumptions were approved.
+None; spec assumptions approved.

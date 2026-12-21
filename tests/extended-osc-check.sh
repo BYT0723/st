@@ -1,8 +1,8 @@
 #!/bin/sh
-# Check extended OSC protocols: colors (10/11/12), runtime state (7/133/9;4),
-# and mouse pointer shape (22).
+# Check extended OSC protocols: colors (10/11/12) and silent no-op acceptance
+# of state/pointer OSC sequences (7/9;4/22/133).
 #
-# Needs Xvfb, xrdb, xdotool and python3-Xlib.
+# Needs Xvfb, xrdb and python3-Xlib.
 # Run: ./tests/extended-osc-check.sh [display]
 set -eu
 
@@ -10,11 +10,11 @@ DISPLAY_NUM=${1:-:86}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
 
-for cmd in Xvfb xrdb xdotool python3; do
+for cmd in Xvfb xrdb python3; do
   command -v "$cmd" >/dev/null || { echo "SKIP: $cmd not installed"; exit 0; }
 done
-python3 -c 'from Xlib.ext import xfixes' 2>/dev/null ||
-  { echo "SKIP: python3-Xlib Xfixes not installed"; exit 0; }
+python3 -c 'import Xlib' 2>/dev/null ||
+  { echo "SKIP: python3-Xlib not installed"; exit 0; }
 [ -x "$BIN" ] || { echo "FAIL: $BIN missing; build st first"; exit 1; }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/st-extosc.XXXXXX")
@@ -163,6 +163,10 @@ try:
         b'\x1b]9;4;1\x1b\\',
         b'\x1b]9;4;9;1\x1b\\',
         b'\x1b]9;hello\x1b\\',
+        b'\x1b]22;hand2\x1b\\',
+        b'\x1b]22;default\x1b\\',
+        b'\x1b]22;bogus\x1b\\',
+        b'\x1b]22\x1b\\',
     ]
     for seq in state_seqs:
         os.write(1, seq)
@@ -205,42 +209,6 @@ try:
             f.write('%s %s\n' % (k, v.hex()))
 finally:
     termios.tcsetattr(0, termios.TCSADRAIN, old)
-PY
-
-cat >"$WORK/cursor.py" <<'PY'
-import os
-import sys
-import time
-
-# stdin is the pty; do not read it. Commands are hex escape sequences appended
-# to cmd_file, acknowledged by appending to ack_file.
-cmd_file, ack_file, ready_file = sys.argv[1:4]
-open(ready_file, 'w').close()
-last = 0
-while True:
-    try:
-        lines = open(cmd_file).read().splitlines()
-    except FileNotFoundError:
-        lines = []
-    while last < len(lines):
-        os.write(1, bytes.fromhex(lines[last]))
-        with open(ack_file, 'a') as f:
-            f.write('%d\n' % last)
-        last += 1
-    time.sleep(0.01)
-PY
-
-cat >"$WORK/cursorhash.py" <<'PY'
-import hashlib
-import struct
-from Xlib import display
-
-d = display.Display()
-d.xfixes_query_version()
-img = d.xfixes_get_cursor_image(0)
-raw = struct.pack('<HH', img.width, img.height)
-raw += b''.join(struct.pack('<I', p) for p in img.cursor_image)
-print(hashlib.sha256(raw).hexdigest())
 PY
 
 wait_file() {
@@ -318,81 +286,4 @@ if got.get('px_reset') != bytes((0x1a, 0x1b, 0x26)):
 print('PASS: OSC color set/query/reset and theme reload work')
 PY
 
-rm -f "$WORK/ready"
-: >"$WORK/cmd"
-: >"$WORK/ack"
-"$BIN" -g 60x12 -e python3 "$WORK/cursor.py" \
-  "$WORK/cmd" "$WORK/ack" "$WORK/ready" >"$WORK/st.log" 2>&1 &
-STPID=$!
-wait_file "$WORK/ready"
-
-WID=
-i=0
-while [ -z "$WID" ] && [ "$i" -lt 100 ]; do
-  WID=$(xdotool search --pid "$STPID" 2>/dev/null | head -n 1 || true)
-  [ -n "$WID" ] || sleep 0.05
-  i=$((i + 1))
-done
-[ -n "$WID" ] || { echo "FAIL: st window not found"; cat "$WORK/st.log"; exit 1; }
-eval "$(xdotool getwindowgeometry --shell "$WID")"
-CELLX=$((WIDTH / 2))
-CELLY=$((HEIGHT / 2))
-xdotool mousemove --window "$WID" "$CELLX" "$CELLY" 2>/dev/null
-sleep 0.2
-
-CMD_N=0
-send_cmd() {
-  CMD_N=$((CMD_N + 1))
-  printf '%s\n' "$1" >>"$WORK/cmd"
-  i=0
-  while [ "$(wc -l <"$WORK/ack" 2>/dev/null || echo 0)" -lt "$CMD_N" ] &&
-        [ "$i" -lt 100 ]; do
-    i=$((i + 1))
-    sleep 0.02
-  done
-  sleep 0.15
-}
-
-cursor_hash() { python3 "$WORK/cursorhash.py" 2>/dev/null; }
-
-HASH_DEFAULT=$(cursor_hash)
-send_cmd 1b5d32323b68616e64321b5c   # OSC 22;hand2 ST
-HASH_HAND2=$(cursor_hash)
-if [ -z "$HASH_HAND2" ] || [ "$HASH_HAND2" = "$HASH_DEFAULT" ]; then
-  echo "FAIL: OSC 22 hand2 did not change cursor"
-  exit 1
-fi
-
-# A key press hides the pointer; the next motion restores the chosen shape.
-xdotool key --window "$WID" a 2>/dev/null
-sleep 0.15
-HASH_HIDDEN=$(cursor_hash)
-if [ "$HASH_HIDDEN" = "$HASH_HAND2" ]; then
-  echo "FAIL: key press did not hide the pointer"
-  exit 1
-fi
-xdotool mousemove --window "$WID" $((CELLX + 3)) $((CELLY + 2)) 2>/dev/null
-sleep 0.15
-HASH_RESTORED=$(cursor_hash)
-if [ "$HASH_RESTORED" != "$HASH_HAND2" ]; then
-  echo "FAIL: motion did not restore OSC 22 cursor"
-  exit 1
-fi
-
-send_cmd 1b5d32323b64656661756c741b5c  # OSC 22;default ST
-HASH_RESET=$(cursor_hash)
-if [ "$HASH_RESET" != "$HASH_DEFAULT" ]; then
-  echo "FAIL: OSC 22 default did not restore cursor"
-  exit 1
-fi
-
-send_cmd 1b5d32323b68616e64321b5c       # OSC 22;hand2 ST
-send_cmd 1b63                          # RIS
-HASH_RIS=$(cursor_hash)
-if [ "$HASH_RIS" != "$HASH_DEFAULT" ]; then
-  echo "FAIL: RIS did not restore default cursor"
-  exit 1
-fi
-stop_st
-
-echo "PASS: extended OSC state, colors and pointer protocols work"
+echo "PASS: extended OSC colors and silent no-op acceptance work"

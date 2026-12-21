@@ -1,11 +1,11 @@
-# Sixel Graphics Task List
+# Common Baseline Cleanup Task List
 
-- [x] Task 1: Add sixel DCS detection and bounded decoder in `st.c`/`st.h`.
-- [x] Task 2: Render stored images in X11 pipeline and add `tests/sixel-check.sh` basic/color/transparency checks.
-- [x] Task 3: Integrate lifecycle clearing for ED2, RIS, scroll, resize, and main/alt screens.
-- [x] Task 4: Add malformed/oversized/clipping tests and run full suite.
+- [x] Task 1: Update `tests/extended-osc-check.sh` for no-XFixes common baseline checks.
+- [x] Task 2: Remove OSC 22 pointer-shape mapping from `x.c`/`win.h`/`st.c`.
+- [x] Task 3: Remove OSC 7/133/9;4 stored state and helpers from `st.c`.
+- [x] Task 4: Update V2 spec notes and delta spec status.
 
 ## Checkpoints
 
-- [x] After Tasks 1-2: `make clean && make` and basic sixel rendering pass.
-- [x] After Tasks 3-4: lifecycle tests and all existing tests pass.
+- [x] After Task 1: test contract updated.
+- [x] After Tasks 2-4: build and full suite pass, no removed references remain.
