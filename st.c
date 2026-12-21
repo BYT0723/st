@@ -1548,7 +1548,12 @@ void tsetmode(int priv, int set, const int *args, int narg) {
         xsetmode(set, MODE_BRCKTPASTE);
         break;
       case 2031: /* 2031: color-scheme updates */
-        MODBIT(term.mode, set, MODE_COLORSCHEME);
+        if (set && !IS_SET(MODE_COLORSCHEME)) {
+          MODBIT(term.mode, 1, MODE_COLORSCHEME);
+          ttynotifycolorscheme(xcolorscheme());
+        } else {
+          MODBIT(term.mode, set, MODE_COLORSCHEME);
+        }
         break;
       /* Not implemented mouse modes. See comments there. */
       case 1001: /* mouse highlight mode; can hang the

@@ -923,14 +923,14 @@ void xloadcols(void) {
     alpha = strtof(opt_alpha, NULL);
   dc.col[defaultbg].color.alpha = (unsigned short)(0xffff * alpha);
   dc.col[defaultbg].pixel &= 0x00FFFFFF;
-  dc.col[defaultbg].pixel |= (unsigned char)(0xff * alpha) << 24;
+  dc.col[defaultbg].pixel |= (unsigned long)(unsigned char)(0xff * alpha) << 24;
   loaded = 1;
 }
 
 int xsetcolorname(int x, const char *name) {
   Color ncolor;
 
-  if (!BETWEEN(x, 0, dc.collen))
+  if (x < 0 || (size_t)x >= dc.collen)
     return 1;
 
   if (!xloadcolor(x, name, &ncolor))
@@ -943,11 +943,12 @@ int xsetcolorname(int x, const char *name) {
 }
 
 int xgetcolor(int x, unsigned short *r, unsigned short *g, unsigned short *b) {
-  if (x < 0 || x >= dc.collen)
+  if (x < 0 || (size_t)x >= dc.collen)
     return 1;
-  *r = dc.col[x].color.red;
-  *g = dc.col[x].color.green;
-  *b = dc.col[x].color.blue;
+  /* Xft stores #RRGGBB in the high byte; replicate it for 16-bit OSC RGB. */
+  *r = (dc.col[x].color.red >> 8) * 0x101;
+  *g = (dc.col[x].color.green >> 8) * 0x101;
+  *b = (dc.col[x].color.blue >> 8) * 0x101;
   return 0;
 }
 
@@ -1806,17 +1807,18 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
   if (dmode & DRAW_BG) {
     /* Intelligent cleaning up of the borders. */
     if (x == 0) {
-      xclear(0, (y == 0) ? 0 : winy, borderpx,
+      xclear(0, (y == 0) ? 0 : winy, win.hborderpx,
              winy + win.ch +
-                 ((winy + win.ch >= borderpx + win.th) ? win.h : 0));
+                 ((winy + win.ch >= win.vborderpx + win.th) ? win.h : 0));
     }
-    if (winx + width >= borderpx + win.tw) {
+    if (winx + width >= win.hborderpx + win.tw) {
       xclear(winx + width, (y == 0) ? 0 : winy, win.w,
-             ((winy + win.ch >= borderpx + win.th) ? win.h : (winy + win.ch)));
+             ((winy + win.ch >= win.vborderpx + win.th) ? win.h
+                                                        : (winy + win.ch)));
     }
     if (y == 0)
-      xclear(winx, 0, winx + width, borderpx);
-    if (winy + win.ch >= borderpx + win.th)
+      xclear(winx, 0, winx + width, win.vborderpx);
+    if (winy + win.ch >= win.vborderpx + win.th)
       xclear(winx, winy + win.ch, winx + width, win.h);
     /* Fill the background */
     XftDrawRect(xw.draw, bg, winx, winy, width, win.ch);
@@ -2336,8 +2338,8 @@ void xximspot(int x, int y) {
   if (xw.ime.xic == NULL)
     return;
 
-  xw.ime.spot.x = borderpx + x * win.cw;
-  xw.ime.spot.y = borderpx + (y + 1) * win.ch;
+  xw.ime.spot.x = win.hborderpx + x * win.cw;
+  xw.ime.spot.y = win.vborderpx + (y + 1) * win.ch;
 
   XSetICValues(xw.ime.xic, XNPreeditAttributes, xw.ime.spotlist, NULL);
 }

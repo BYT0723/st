@@ -129,7 +129,11 @@ try:
     expect(b'\x1b[?2031$p', b'\x1b[?2031;2$y', 'DECRQM before enable')
     expect(b'\x1b[?996n', b'\x1b[?997;1n', '996 dark')
     os.write(1, b'\x1b[?2031h')
-    expect(b'\x1b[?2031$p', b'\x1b[?2031;1$y', 'DECRQM after enable')
+    expect(b'', b'\x1b[?997;1n', 'initial report on enable')
+    os.write(1, b'\x1b[?2031h')
+    buf = expect(b'\x1b[?2031$p', b'\x1b[?2031;1$y', 'DECRQM after enable')
+    assert b'\x1b[?997;' not in buf, \
+        'duplicate initial report on repeated enable: %r' % buf
     expect(b'\x1b[?996n', b'\x1b[?997;1n', '996 enabled dark')
     touch(ready1)
     expect(b'', b'\x1b[?997;2n', 'unsolicited light notification')

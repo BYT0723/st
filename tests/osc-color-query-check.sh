@@ -1,6 +1,7 @@
 #!/bin/sh
 # Check that st answers OSC 10/11 color queries with the current palette,
-# including after a live xrdb update.
+# rejects out-of-range OSC 4 color indices, and keeps working after a live
+# xrdb update.
 #
 # Needs Xvfb, xrdb and python3.
 # Run: ./tests/osc-color-query-check.sh [display]
@@ -105,10 +106,14 @@ def query(code):
             break
     return buf
 
+def set_color(index, spec):
+    os.write(1, b'\x1b]4;' + str(index).encode() + b';' + spec + b'\x07')
+
 def run_queries(codes):
     old = termios.tcgetattr(0)
     try:
         tty.setraw(0)
+        set_color(260, b'rgb:1234/5678/9abc')
         return [query(c) for c in codes]
     finally:
         termios.tcsetattr(0, termios.TCSADRAIN, old)
@@ -148,13 +153,19 @@ sleep 0.5
 wait "$STPID" || { echo "FAIL: st exited with error"; cat "$WORK/st.log"; exit 1; }
 STPID=
 
+grep -q 'erresc: invalid color j=260' "$WORK/st.log" || {
+  echo "FAIL: out-of-range OSC 4 color index was not rejected"
+  cat "$WORK/st.log"
+  exit 1
+}
+
 python3 - "$WORK/replies" <<'PY'
 import sys
 raw = open(sys.argv[1], 'rb').read()
 expected = [
-    b'\x1b]10;rgb:c000/ca00/f500\x07',
-    b'\x1b]11;rgb:1a00/1b00/2600\x07',
-    b'\x1b]11;rgb:e100/e200/e700\x07',
+    b'\x1b]10;rgb:c0c0/caca/f5f5\x07',
+    b'\x1b]11;rgb:1a1a/1b1b/2626\x07',
+    b'\x1b]11;rgb:e1e1/e2e2/e7e7\x07',
 ]
 for reply in expected:
     if reply not in raw:
