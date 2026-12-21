@@ -148,6 +148,11 @@ wait_contains() {
   done
   fail "expected substring [$want], got [$(hex_input)]"
 }
+wait_empty() {
+  sleep 0.2
+  got=$(hex_input)
+  [ -z "$got" ] || fail "expected no input, got [$got]"
+}
 wheel() {
   button=$1
   shift
@@ -168,10 +173,10 @@ cell_xy() {
 }
 hexof() { od -An -v -tx1 | tr -d ' \n'; }
 
-# 1007: reset by default preserves existing wheel shortcuts.
+# 1007: reset by default; plain wheel scrolls scrollback, not legacy keys.
 launch alt
 wheel 4
-wait_hex 19
+wait_empty
 stop_st
 
 # 1007 on alt screen sends Up/Down, honoring DECCKM.
@@ -192,7 +197,7 @@ stop_st
 # 1007 only applies on the alternate screen and honors reset/modifiers/tracking.
 launch main1007
 wheel 4
-wait_hex 19
+wait_empty
 stop_st
 
 launch alt1007shift
@@ -213,7 +218,7 @@ stop_st
 
 launch alt1007off
 wheel 4
-wait_hex 19
+wait_empty
 stop_st
 
 # 1016: SGR-pixel coordinates without 1006.
@@ -250,6 +255,11 @@ xdotool mousemove --window "$WID" "$CX" "$CY"
 sleep 0.05
 xdotool click 1
 wait_hex 1b5b3c303b31313b364d1b5b3c303b31313b366d
+: >"$WORK/input"
+xdotool mousemove --window "$WID" "$CX" "$CY"
+sleep 0.05
+xdotool click 4
+wait_hex 1b5b3c36343b31313b364d
 stop_st
 
 launch track10061016

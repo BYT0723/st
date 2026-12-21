@@ -185,12 +185,12 @@ done
 sleep 0.35
 eval "$(xdotool getwindowgeometry --shell "$WID")"
 
-# Scroll back 4 lines (two wheel steps of 2) so the old OSC 8 line is row 0.
+# Scroll back 4 lines (two plain wheel steps of 2) so the old OSC 8 line is row 0.
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
 sleep 0.05
-xdotool keydown ctrl click 4 keyup ctrl
+xdotool click 4
 sleep 0.05
-xdotool keydown ctrl click 4 keyup ctrl
+xdotool click 4
 sleep 0.15
 expect_closed click_cell 0 1
 

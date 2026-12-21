@@ -471,10 +471,25 @@ uint buttonmask(uint button) {
 
 int mouseaction(XEvent *e, uint release) {
   MouseShortcut *ms;
-
-  /* ignore Button<N>mask for Button<N> - it's set on release */
   uint state = e->xbutton.state & ~buttonmask(e->xbutton.button);
 
+  if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+    mousereport(e);
+    return 1;
+  }
+
+  if (!release && (e->xbutton.button == Button4 || e->xbutton.button == Button5) &&
+      taltscroll() && taltactive() && !IS_SET(MODE_MOUSE) &&
+      match(0, state)) {
+    int app = IS_SET(MODE_APPCURSOR);
+    const char *seq = e->xbutton.button == Button4
+                          ? (app ? "\033OA" : "\033[A")
+                          : (app ? "\033OB" : "\033[B");
+    ttywrite(seq, 3, 0);
+    return 1;
+  }
+
+  /* ignore Button<N>mask for Button<N> - it's set on release */
   for (ms = mshortcuts; ms < mshortcuts + LEN(mshortcuts); ms++) {
     if (ms->release == release && ms->button == e->xbutton.button &&
         (match(ms->mod, state) || /* exact or forced */
@@ -490,22 +505,6 @@ int mouseaction(XEvent *e, uint release) {
 void bpress(XEvent *e) {
   struct timespec now;
   int snap;
-
-  if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
-    mousereport(e);
-    return;
-  }
-
-  if ((e->xbutton.button == Button4 || e->xbutton.button == Button5) &&
-      taltscroll() && taltactive() && !IS_SET(MODE_MOUSE) &&
-      match(0, e->xbutton.state & ~buttonmask(e->xbutton.button))) {
-    int app = IS_SET(MODE_APPCURSOR);
-    const char *seq = e->xbutton.button == Button4
-                          ? (app ? "\033OA" : "\033[A")
-                          : (app ? "\033OB" : "\033[B");
-    ttywrite(seq, 3, 0);
-    return;
-  }
 
   if (mouseaction(e, 0))
     return;
@@ -712,11 +711,6 @@ void setsel(char *str, Time t) {
 void xsetsel(char *str) { setsel(str, CurrentTime); }
 
 void brelease(XEvent *e) {
-  if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
-    mousereport(e);
-    return;
-  }
-
   if (mouseaction(e, 1))
     return;
   if (e->xbutton.button == Button1)
