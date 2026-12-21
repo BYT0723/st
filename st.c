@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <wchar.h>
 #include <regex.h>
+#include <time.h>
 #include <X11/keysym.h>
 
 #include "st.h"
@@ -282,6 +283,7 @@ static int histcount;
 
 #define VI_PAT_MAX 256
 #define VI_HIST_MAX 32
+#define VI_REBUILD_DELAY_MS 100
 
 typedef struct {
   int active;
@@ -296,6 +298,8 @@ typedef struct {
   int last_dir;
   int active_match;
   int matches_valid;
+  int rebuild_deferred;
+  long long last_output_ms;
   struct {
     int gy, x1, x2;
   } *matches;
@@ -852,6 +856,12 @@ int ttynew(const char *line, char *cmd, const char *out, char **args) {
   return cmdfd;
 }
 
+static long long vimonotonicms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 size_t ttyread(void) {
   static char buf[BUFSIZ];
   static int buflen = 0;
@@ -866,6 +876,7 @@ size_t ttyread(void) {
   case -1:
     die("couldn't read from shell: %s\n", strerror(errno));
   default:
+    vi.last_output_ms = vimonotonicms();
     buflen += ret;
     written = twrite(buf, buflen, 0);
     buflen -= written;
@@ -3042,7 +3053,8 @@ void tputc(Rune u) {
   int width, len;
   Glyph *gp;
 
-  vi.matches_valid = 0;
+  if (vi.pattern[0])
+    vi.matches_valid = 0;
   control = ISCONTROL(u);
   if (u < 127 || !IS_SET(MODE_UTF8)) {
     c[0] = u;
@@ -3327,8 +3339,16 @@ void draw(void) {
   if (term.line[term.c.y][cx].mode & ATTR_WDUMMY)
     cx--;
 
-  if (!vi.matches_valid && vi.pattern[0])
-    virebuildmatches();
+  if (!vi.matches_valid && vi.pattern[0]) {
+    if (virebuildtimeout() == 0) {
+      int repaint = vi.rebuild_deferred;
+      virebuildmatches();
+      if (repaint)
+        tfulldirt();
+    } else {
+      vi.rebuild_deferred = 1;
+    }
+  }
   drawregion(0, 0, term.col, term.row);
   vidrawprompt();
   for (y = 0; y < term.row; y++)
@@ -3647,6 +3667,19 @@ static void viinvalidate(void) {
   vi.matches_valid = 0;
 }
 
+int virebuildtimeout(void) {
+  long long elapsed;
+
+  if (!vi.pattern[0] || vi.matches_valid)
+    return -1;
+  if (!vi.last_output_ms)
+    return 0;
+  elapsed = vimonotonicms() - vi.last_output_ms;
+  if (elapsed >= VI_REBUILD_DELAY_MS)
+    return 0;
+  return (int)(VI_REBUILD_DELAY_MS - elapsed);
+}
+
 static void viaddmatch(int gy, int x1, int x2) {
   if (vi.nmatches >= vi.capmatches) {
     vi.capmatches = vi.capmatches ? vi.capmatches * 2 : 64;
@@ -3679,6 +3712,7 @@ static void virebuildmatches(void) {
   regex_t re;
   int flags, smart, gy;
 
+  vi.rebuild_deferred = 0;
   vifreematches();
   if (!vi.pattern[0]) {
     vi.matches_valid = 1;
@@ -4191,6 +4225,8 @@ static void viconfirmsearch(void) {
   }
   vi.search_prompt = 0;
   vi.hist_pos = -1;
+  if (vi.pattern[0] && !vi.matches_valid)
+    virebuildmatches();
   tfulldirt();
 }
 
@@ -4837,16 +4873,27 @@ int vikey(KeySym ksym, const char *buf, int len, unsigned int state) {
 }
 
 int vimatchstyle(int x, int y) {
-  int gy, i;
+  int gy, lo, hi, mid;
 
   if (!vi.pattern[0] || !vi.matches_valid)
     return 0;
   gy = y + HISTSIZE - term.scr;
-  for (i = 0; i < vi.nmatches; i++) {
-    if (vi.matches[i].gy == gy && x >= vi.matches[i].x1 &&
-        x <= vi.matches[i].x2)
-      return i == vi.active_match ? 2 : 1;
+  lo = 0;
+  hi = vi.nmatches;
+  while (lo < hi) {
+    mid = lo + (hi - lo) / 2;
+    if (vi.matches[mid].gy < gy ||
+        (vi.matches[mid].gy == gy && vi.matches[mid].x1 <= x))
+      lo = mid + 1;
+    else
+      hi = mid;
   }
+  if (lo == 0)
+    return 0;
+  mid = lo - 1;
+  if (vi.matches[mid].gy == gy && x >= vi.matches[mid].x1 &&
+      x <= vi.matches[mid].x2)
+    return mid == vi.active_match ? 2 : 1;
   return 0;
 }
 

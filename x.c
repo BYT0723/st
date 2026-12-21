@@ -178,6 +178,8 @@ static int ximopen(Display *);
 static void ximinstantiate(Display *, XPointer, XPointer);
 static void ximdestroy(XIM, XPointer, XPointer);
 static int xicdestroy(XIC, XPointer, XPointer);
+static void xdamage_rect(int, int, int, int);
+static void xdamage_row(int);
 static void xinit(int, int);
 static void cresize(int, int);
 static void xresize(int, int);
@@ -252,6 +254,9 @@ static DC dc;
 static XWindow xw;
 static XSelection xsel;
 static TermWindow win;
+
+static int xdamaged;
+static int xdamage_x1, xdamage_y1, xdamage_x2, xdamage_y2;
 
 /* Font Ring Cache */
 enum { FRC_NORMAL, FRC_ITALIC, FRC_BOLD, FRC_ITALICBOLD };
@@ -1222,6 +1227,7 @@ void xsixel_draw(int screen, Line *lines, int nlines) {
     XRenderComposite(xw.dpy, PictOpOver, im->pic, None, dst, x0 - ix, y0 - iy,
                      0, 0, x0, y0, (unsigned)(x1 - x0),
                      (unsigned)(y1 - y0));
+    xdamage_rect(x0, y0, x1, y1);
   }
   XRenderFreePicture(xw.dpy, dst);
 }
@@ -1647,6 +1653,7 @@ void xclear(int x1, int y1, int x2, int y2) {
   const Color *c = &dc.col[IS_SET(MODE_REVERSE) ? defaultfg : defaultbg];
   Color premul = xpremulcolor(c);
 
+  xdamage_rect(x1, y1, x2, y2);
   XftDrawRect(xw.draw, c->color.alpha < 0xffff ? &premul : c,
               x1, y1, x2 - x1, y2 - y1);
 }
@@ -2766,6 +2773,8 @@ void xdrawcursor(int cx, int cy, Glyph g) {
   if (IS_SET(MODE_HIDE))
     return;
 
+  xdamage_row(cy);
+
   /*
    * Select the right color for the right mode.
    */
@@ -2922,13 +2931,57 @@ int xsetdefaultcolor(int which, const char *name) {
   return 0;
 }
 
-int xstartdraw(void) { return IS_SET(MODE_VISIBLE); }
+static void xdamage_rect(int x1, int y1, int x2, int y2) {
+  if (x1 < 0)
+    x1 = 0;
+  if (y1 < 0)
+    y1 = 0;
+  if (x2 > win.w)
+    x2 = win.w;
+  if (y2 > win.h)
+    y2 = win.h;
+  if (x1 >= x2 || y1 >= y2)
+    return;
+  if (!xdamaged) {
+    xdamaged = 1;
+    xdamage_x1 = x1;
+    xdamage_y1 = y1;
+    xdamage_x2 = x2;
+    xdamage_y2 = y2;
+    return;
+  }
+  if (x1 < xdamage_x1)
+    xdamage_x1 = x1;
+  if (y1 < xdamage_y1)
+    xdamage_y1 = y1;
+  if (x2 > xdamage_x2)
+    xdamage_x2 = x2;
+  if (y2 > xdamage_y2)
+    xdamage_y2 = y2;
+}
+
+static void xdamage_row(int y) {
+  int y1 = win.vborderpx + y * win.ch;
+  int y2 = y1 + win.ch;
+
+  if (y == 0)
+    y1 = 0;
+  if (y2 >= win.vborderpx + win.th)
+    y2 = win.h;
+  xdamage_rect(0, y1, win.w, y2);
+}
+
+int xstartdraw(void) {
+  xdamaged = 0;
+  return IS_SET(MODE_VISIBLE);
+}
 
 void xdrawline(Line line, int x1, int y1, int x2) {
   int i, x, ox, numspecs, numspecs_cached;
   Glyph base, new;
   XftGlyphFontSpec *specs;
 
+  xdamage_row(y1);
   numspecs_cached = xmakeglyphfontspecs(xw.specbuf, &line[x1], x2 - x1, x1, y1);
 
   /* Draw line in 2 passes: background and foreground. This way wide glyphs
@@ -2969,7 +3022,10 @@ void xdrawline(Line line, int x1, int y1, int x2) {
 }
 
 void xfinishdraw(void) {
-  XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, 0, win.w, win.h, 0, 0);
+  if (xdamaged)
+    XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, xdamage_x1, xdamage_y1,
+              (unsigned)(xdamage_x2 - xdamage_x1),
+              (unsigned)(xdamage_y2 - xdamage_y1), xdamage_x1, xdamage_y1);
   XSetForeground(xw.dpy, dc.gc,
                  dc.col[IS_SET(MODE_REVERSE) ? defaultfg : defaultbg].pixel);
 }
@@ -3655,6 +3711,12 @@ void run(void) {
 
     if (XPending(xw.dpy))
       timeout = 0; /* existing events might not set xfd */
+
+    if (IS_SET(MODE_VISIBLE)) {
+      int vto = virebuildtimeout();
+      if (vto >= 0 && (timeout < 0 || vto < timeout))
+        timeout = vto;
+    }
 
     seltv.tv_sec = timeout / 1E3;
     seltv.tv_nsec = 1E6 * (timeout - 1E3 * seltv.tv_sec);

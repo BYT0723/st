@@ -99,6 +99,7 @@ void searchforward(const Arg *);
 void searchbackward(const Arg *);
 int vikey(KeySym, const char *, int, unsigned int);
 int vimatchstyle(int, int);
+int virebuildtimeout(void);
 int vicursor(int *, int *, Line *);
 
 int tattrset(int);
