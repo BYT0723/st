@@ -1,38 +1,39 @@
-# Tasks: Extended Terminal Protocols
+# Task Checklist: Keyboard Input Protocols — V3
 
-Plan: `tasks/plan.md`
+- [x] Task 1: Kitty state/control sequences
+  - Acceptance: `CSI = f;m u`, `CSI ? u`, `CSI > f u`, `CSI < n u` implement per-screen flags/stacks depth 64; RIS resets.
+  - Verify: focused test assertions in `tests/keyboard-protocols-check.sh`.
+  - Files: `st.c`, `st.h`, `tasks/todo.md`
 
-## Phase 1: Query protocols
-- [x] Task 1: XTVERSION and XTWINOPS queries
-  - [x] Extend tests/terminal-queries-check.sh with XTVERSION and XTWINOPS cases
-  - [x] Implement XTVERSION reply and `>` guard for `q`
-  - [x] Implement XTWINOPS 11/13/14/15/16/18/19/20/21 and title stack 22/23
-  - [x] Cache titles on OSC 0/1/2/k/reset; honor RIS/RIS title reset
-  - [x] Verify build, focused tests, and no stderr on ignored ops
-- [x] Task 2: DECRQSS and XTGETTCAP table extensions
-  - [x] Extend tests/terminal-queries-check.sh for new settings/capabilities
-  - [x] Add DECRQSS s, t, `$|`, `"q` replies
-  - [x] Add XTGETTCAP name/Su/Smulx/Setulc/kmous/kbs/smcup/rmcup/smkx/rmkx
-  - [x] Verify build and exact framing
+- [x] Task 2: xterm modifyOtherKeys control sequences
+  - Acceptance: `CSI > 4 ; level m`, `CSI > 4 m`, `CSI > 4 : mask ; level m`, `CSI ? 4 m`; unknown ids ignored; RIS resets.
+  - Verify: focused control assertions in `tests/keyboard-protocols-check.sh` / terminal queries.
+  - Files: `st.c`, `tasks/todo.md`
 
-## Checkpoint: Queries
-- [x] Build passes, query tests pass, worktree clean except intended changes
+- [x] Checkpoint: State and parser tests pass.
+  - [x] `make clean && make`
+  - [x] Control/query assertions pass; existing tests unaffected.
 
-## Phase 2: OSC colors, shell/desktop state, pointer shapes
-- [x] Task 3: OSC 10/11/12 colors
-  - [x] Add tests/extended-osc-check.sh with color query/set/reset/pixel/theme checks
-  - [x] Implement OSC 10/11/12 set/query/reset and background updates
-  - [x] Verify color tests and existing color tests
-- [x] Task 4: OSC 7/133/9;4 state parsers
-  - [x] Extend extended-osc-check.sh with valid/invalid/silent/reset cases
-  - [x] Implement bounded state, validation, and RIS reset
-  - [x] Verify no stderr/output and terminal still works
-- [x] Task 5: OSC 22 pointer shapes
-  - [x] Extend extended-osc-check.sh with XFixes cursor image cases
-  - [x] Implement name mapping, reset, hidden/visible updates, theme reload, RIS
-  - [x] Verify cursor + theme tests
+- [x] Task 3: X11 key event/modifier tracking
+  - Acceptance: KeyRelease handled, detectable auto-repeat, pressed-key tracking; modifier/functional code mapping.
+  - Verify: keyboard integration test exercises press/release/repeat.
+  - Files: `x.c`, `st.c`, `st.h`, `win.h`
 
-## Checkpoint: Complete
-- [x] `make clean && make` clean
-- [x] Full suite (13 existing + new) passes in one run
-- [x] Tasks updated, diff reviewed, atomic commits, clean worktree
+- [x] Task 4: Kitty key encoder
+  - Acceptance: flags 1/2/4/8/16/32 encode events per spec including canonical functional forms, text, alternates, serials.
+  - Verify: kitty section of keyboard integration test passes.
+  - Files: `x.c`, `st.c`, `st.h`
+
+- [x] Checkpoint: Kitty cases pass.
+  - [x] `make clean && make`
+  - [x] `tests/keyboard-protocols-check.sh` kitty scenarios pass.
+
+- [x] Task 5: modifyOtherKeys ordinary-key encoder
+  - Acceptance: levels 1-3 encode ordinary keys exactly; kitty takes priority; reset/RIS restores legacy.
+  - Verify: xterm section of keyboard integration test passes.
+  - Files: `x.c`, `st.c`, `tests/keyboard-protocols-check.sh`
+
+- [x] Checkpoint: Complete
+  - [x] All new/updated tests pass.
+  - [x] Full `tests/*.sh` suite passes.
+  - [x] Mark plan/todo complete and commit.

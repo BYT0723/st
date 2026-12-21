@@ -1,5 +1,6 @@
 /* See LICENSE for license details. */
 #include <X11/XKBlib.h>
+#include <X11/XF86keysym.h>
 #include <X11/Xatom.h>
 #include <X11/Xcursor/Xcursor.h>
 #include <X11/Xft/Xft.h>
@@ -219,6 +220,7 @@ static void usage(void);
 
 static void (*handler[LASTEvent])(XEvent *) = {
     [KeyPress] = kpress,
+    [KeyRelease] = kpress,
     [ClientMessage] = cmessage,
     [ConfigureNotify] = resize,
     [VisibilityNotify] = visibility,
@@ -1490,6 +1492,7 @@ void xinit(int cols, int rows) {
 
   if (!(xw.dpy = XOpenDisplay(NULL)))
     die("can't open display\n");
+  XkbSetDetectableAutoRepeat(xw.dpy, True, NULL);
   xw.scr = XDefaultScreen(xw.dpy);
   XSelectInput(xw.dpy, DefaultRootWindow(xw.dpy), PropertyChangeMask);
   xloadtheme();
@@ -2598,6 +2601,399 @@ char *kmap(KeySym k, uint state) {
   return NULL;
 }
 
+enum key_kind {
+  KEY_TEXT,
+  KEY_FUNC_U,
+  KEY_FINAL,
+  KEY_TILDE,
+  KEY_C0
+};
+
+typedef struct {
+  int active;
+  int kind;
+  int code;
+  int shifted;
+  int is_mod;
+  int modbit;
+  int encoded;
+  Rune text[16];
+  int ntext;
+} KeyInfo;
+
+#define KEYCODE_MAX 256
+static KeyInfo kinfo[KEYCODE_MAX];
+static int keydown[KEYCODE_MAX];
+
+static Rune keysymrune(KeySym sym) {
+  if (sym >= 0x01000000 && sym <= 0x0110ffff)
+    return sym - 0x01000000;
+  if ((sym >= 0x20 && sym <= 0x7e) || (sym >= 0xa0 && sym <= 0xff))
+    return sym;
+  return 0;
+}
+
+static int funcinfo(KeyInfo *ki, KeySym sym) {
+  switch (sym) {
+  case XK_Escape: ki->kind = KEY_FUNC_U; ki->code = 27; return 1;
+  case XK_Return: ki->kind = KEY_C0; ki->code = 13; return 1;
+  case XK_Tab: ki->kind = KEY_C0; ki->code = 9; return 1;
+  case XK_BackSpace: ki->kind = KEY_C0; ki->code = 127; return 1;
+  case XK_Up: ki->kind = KEY_FINAL; ki->code = 'A'; return 1;
+  case XK_Down: ki->kind = KEY_FINAL; ki->code = 'B'; return 1;
+  case XK_Right: ki->kind = KEY_FINAL; ki->code = 'C'; return 1;
+  case XK_Left: ki->kind = KEY_FINAL; ki->code = 'D'; return 1;
+  case XK_Home: ki->kind = KEY_FINAL; ki->code = 'H'; return 1;
+  case XK_End: ki->kind = KEY_FINAL; ki->code = 'F'; return 1;
+  case XK_F1: ki->kind = KEY_FINAL; ki->code = 'P'; return 1;
+  case XK_F2: ki->kind = KEY_FINAL; ki->code = 'Q'; return 1;
+  case XK_F3: ki->kind = KEY_TILDE; ki->code = 13; return 1;
+  case XK_F4: ki->kind = KEY_FINAL; ki->code = 'S'; return 1;
+  case XK_Insert: ki->kind = KEY_TILDE; ki->code = 2; return 1;
+  case XK_Delete: ki->kind = KEY_TILDE; ki->code = 3; return 1;
+  case XK_Prior: ki->kind = KEY_TILDE; ki->code = 5; return 1;
+  case XK_Next: ki->kind = KEY_TILDE; ki->code = 6; return 1;
+  case XK_F5: ki->kind = KEY_TILDE; ki->code = 15; return 1;
+  case XK_F6: ki->kind = KEY_TILDE; ki->code = 17; return 1;
+  case XK_F7: ki->kind = KEY_TILDE; ki->code = 18; return 1;
+  case XK_F8: ki->kind = KEY_TILDE; ki->code = 19; return 1;
+  case XK_F9: ki->kind = KEY_TILDE; ki->code = 20; return 1;
+  case XK_F10: ki->kind = KEY_TILDE; ki->code = 21; return 1;
+  case XK_F11: ki->kind = KEY_TILDE; ki->code = 23; return 1;
+  case XK_F12: ki->kind = KEY_TILDE; ki->code = 24; return 1;
+  case XK_Menu: ki->kind = KEY_TILDE; ki->code = 29; return 1;
+  case XK_Caps_Lock:
+    ki->kind = KEY_FUNC_U; ki->code = 57358;
+    ki->is_mod = 1; ki->modbit = 64; return 1;
+  case XK_Scroll_Lock: ki->kind = KEY_FUNC_U; ki->code = 57359; return 1;
+  case XK_Num_Lock:
+    ki->kind = KEY_FUNC_U; ki->code = 57360;
+    ki->is_mod = 1; ki->modbit = 128; return 1;
+  case XK_Print: ki->kind = KEY_FUNC_U; ki->code = 57361; return 1;
+  case XK_Pause: ki->kind = KEY_FUNC_U; ki->code = 57362; return 1;
+  case XK_Shift_L:
+    ki->kind = KEY_FUNC_U; ki->code = 57441;
+    ki->is_mod = 1; ki->modbit = 1; return 1;
+  case XK_Shift_R:
+    ki->kind = KEY_FUNC_U; ki->code = 57447;
+    ki->is_mod = 1; ki->modbit = 1; return 1;
+  case XK_Control_L:
+    ki->kind = KEY_FUNC_U; ki->code = 57442;
+    ki->is_mod = 1; ki->modbit = 4; return 1;
+  case XK_Control_R:
+    ki->kind = KEY_FUNC_U; ki->code = 57448;
+    ki->is_mod = 1; ki->modbit = 4; return 1;
+  case XK_Alt_L:
+    ki->kind = KEY_FUNC_U; ki->code = 57443;
+    ki->is_mod = 1; ki->modbit = 2; return 1;
+  case XK_Alt_R:
+    ki->kind = KEY_FUNC_U; ki->code = 57449;
+    ki->is_mod = 1; ki->modbit = 2; return 1;
+  case XK_Super_L:
+    ki->kind = KEY_FUNC_U; ki->code = 57444;
+    ki->is_mod = 1; ki->modbit = 8; return 1;
+  case XK_Super_R:
+    ki->kind = KEY_FUNC_U; ki->code = 57450;
+    ki->is_mod = 1; ki->modbit = 8; return 1;
+  case XK_Hyper_L:
+    ki->kind = KEY_FUNC_U; ki->code = 57445;
+    ki->is_mod = 1; ki->modbit = 16; return 1;
+  case XK_Hyper_R:
+    ki->kind = KEY_FUNC_U; ki->code = 57451;
+    ki->is_mod = 1; ki->modbit = 16; return 1;
+  case XK_Meta_L:
+    ki->kind = KEY_FUNC_U; ki->code = 57446;
+    ki->is_mod = 1; ki->modbit = 32; return 1;
+  case XK_Meta_R:
+    ki->kind = KEY_FUNC_U; ki->code = 57452;
+    ki->is_mod = 1; ki->modbit = 32; return 1;
+  case XK_ISO_Level3_Shift: ki->kind = KEY_FUNC_U; ki->code = 57453; return 1;
+  case XK_ISO_Level5_Shift: ki->kind = KEY_FUNC_U; ki->code = 57454; return 1;
+  case XK_KP_0: ki->kind = KEY_FUNC_U; ki->code = 57399; return 1;
+  case XK_KP_1: ki->kind = KEY_FUNC_U; ki->code = 57400; return 1;
+  case XK_KP_2: ki->kind = KEY_FUNC_U; ki->code = 57401; return 1;
+  case XK_KP_3: ki->kind = KEY_FUNC_U; ki->code = 57402; return 1;
+  case XK_KP_4: ki->kind = KEY_FUNC_U; ki->code = 57403; return 1;
+  case XK_KP_5: ki->kind = KEY_FUNC_U; ki->code = 57404; return 1;
+  case XK_KP_6: ki->kind = KEY_FUNC_U; ki->code = 57405; return 1;
+  case XK_KP_7: ki->kind = KEY_FUNC_U; ki->code = 57406; return 1;
+  case XK_KP_8: ki->kind = KEY_FUNC_U; ki->code = 57407; return 1;
+  case XK_KP_9: ki->kind = KEY_FUNC_U; ki->code = 57408; return 1;
+  case XK_KP_Decimal: ki->kind = KEY_FUNC_U; ki->code = 57409; return 1;
+  case XK_KP_Divide: ki->kind = KEY_FUNC_U; ki->code = 57410; return 1;
+  case XK_KP_Multiply: ki->kind = KEY_FUNC_U; ki->code = 57411; return 1;
+  case XK_KP_Subtract: ki->kind = KEY_FUNC_U; ki->code = 57412; return 1;
+  case XK_KP_Add: ki->kind = KEY_FUNC_U; ki->code = 57413; return 1;
+  case XK_KP_Enter: ki->kind = KEY_FUNC_U; ki->code = 57414; return 1;
+  case XK_KP_Equal: ki->kind = KEY_FUNC_U; ki->code = 57415; return 1;
+  case XK_KP_Separator: ki->kind = KEY_FUNC_U; ki->code = 57416; return 1;
+  case XK_KP_Left: ki->kind = KEY_FUNC_U; ki->code = 57417; return 1;
+  case XK_KP_Right: ki->kind = KEY_FUNC_U; ki->code = 57418; return 1;
+  case XK_KP_Up: ki->kind = KEY_FUNC_U; ki->code = 57419; return 1;
+  case XK_KP_Down: ki->kind = KEY_FUNC_U; ki->code = 57420; return 1;
+  case XK_KP_Prior: ki->kind = KEY_FUNC_U; ki->code = 57421; return 1;
+  case XK_KP_Next: ki->kind = KEY_FUNC_U; ki->code = 57422; return 1;
+  case XK_KP_Home: ki->kind = KEY_FUNC_U; ki->code = 57423; return 1;
+  case XK_KP_End: ki->kind = KEY_FUNC_U; ki->code = 57424; return 1;
+  case XK_KP_Insert: ki->kind = KEY_FUNC_U; ki->code = 57425; return 1;
+  case XK_KP_Delete: ki->kind = KEY_FUNC_U; ki->code = 57426; return 1;
+  case XK_KP_Begin: ki->kind = KEY_FUNC_U; ki->code = 57427; return 1;
+  case XF86XK_AudioPlay: ki->kind = KEY_FUNC_U; ki->code = 57428; return 1;
+  case XF86XK_AudioPause: ki->kind = KEY_FUNC_U; ki->code = 57429; return 1;
+  case XF86XK_AudioStop: ki->kind = KEY_FUNC_U; ki->code = 57432; return 1;
+  case XF86XK_AudioForward: ki->kind = KEY_FUNC_U; ki->code = 57433; return 1;
+  case XF86XK_AudioRewind: ki->kind = KEY_FUNC_U; ki->code = 57434; return 1;
+  case XF86XK_AudioNext: ki->kind = KEY_FUNC_U; ki->code = 57435; return 1;
+  case XF86XK_AudioPrev: ki->kind = KEY_FUNC_U; ki->code = 57436; return 1;
+  case XF86XK_AudioRecord: ki->kind = KEY_FUNC_U; ki->code = 57437; return 1;
+  case XF86XK_AudioLowerVolume: ki->kind = KEY_FUNC_U; ki->code = 57438; return 1;
+  case XF86XK_AudioRaiseVolume: ki->kind = KEY_FUNC_U; ki->code = 57439; return 1;
+  case XF86XK_AudioMute: ki->kind = KEY_FUNC_U; ki->code = 57440; return 1;
+  default:
+    if (sym >= XK_F13 && sym <= XK_F35) {
+      ki->kind = KEY_FUNC_U;
+      ki->code = 57376 + (sym - XK_F13);
+      return 1;
+    }
+    return 0;
+  }
+}
+
+static unsigned int keymodbits(unsigned int state, int locks) {
+  unsigned int mods = 0;
+  if (state & ShiftMask)
+    mods |= 1;
+  if (state & Mod1Mask)
+    mods |= 2;
+  if (state & ControlMask)
+    mods |= 4;
+  if (state & Mod4Mask)
+    mods |= 8;
+  if (state & Mod3Mask)
+    mods |= 16;
+  if (state & Mod5Mask)
+    mods |= 32;
+  if (locks) {
+    if (state & LockMask)
+      mods |= 64;
+    if (state & Mod2Mask)
+      mods |= 128;
+  }
+  return mods;
+}
+
+static unsigned int eventmodbits(XKeyEvent *e, KeyInfo *ki, int release,
+                                 int locks) {
+  unsigned int mods = keymodbits(e->state, locks);
+  int i, other = 0;
+
+  for (i = 0; i < KEYCODE_MAX; i++) {
+    if (!keydown[i] || !kinfo[i].active || !kinfo[i].is_mod ||
+        !kinfo[i].modbit)
+      continue;
+    if (!locks && (kinfo[i].modbit & (64 | 128)))
+      continue;
+    if (i == (int)e->keycode) {
+      if (!release)
+        mods |= (unsigned int)kinfo[i].modbit;
+      continue;
+    }
+    mods |= (unsigned int)kinfo[i].modbit;
+    if (kinfo[i].modbit == ki->modbit)
+      other = 1;
+  }
+  if (ki->is_mod && ki->modbit) {
+    if (!release)
+      return mods | (unsigned int)ki->modbit;
+    if (!other)
+      mods &= ~(unsigned int)ki->modbit;
+    else
+      mods |= (unsigned int)ki->modbit;
+  }
+  return mods;
+}
+
+static void fill_keyinfo(XKeyEvent *e, KeySym ksym, const char *buf, int len,
+                         KeyInfo *ki) {
+  KeySym base, shift;
+  int i;
+
+  memset(ki, 0, sizeof(*ki));
+  base = XkbKeycodeToKeysym(xw.dpy, e->keycode, 0, 0);
+  shift = XkbKeycodeToKeysym(xw.dpy, e->keycode, 0, 1);
+  if (base == NoSymbol)
+    base = ksym;
+  if (funcinfo(ki, base))
+    return;
+  if (!keysymrune(base) && funcinfo(ki, ksym))
+    return;
+  ki->kind = KEY_TEXT;
+  ki->code = keysymrune(base);
+  if (!ki->code)
+    ki->code = keysymrune(ksym);
+  ki->shifted = keysymrune(shift);
+  if (ki->shifted == ki->code)
+    ki->shifted = 0;
+  if (len > 0) {
+    i = 0;
+    while (i < len && ki->ntext < (int)LEN(ki->text)) {
+      Rune u;
+      size_t n = utf8decode(buf + i, &u, len - i);
+      if (!n)
+        break;
+      i += n;
+      if (u >= 0x20 && u != 0x7f && !(u >= 0x80 && u <= 0x9f))
+        ki->text[ki->ntext++] = u;
+    }
+  }
+}
+
+static void append_text(char *out, size_t sz, int *n, KeyInfo *ki) {
+  int i;
+  for (i = 0; i < ki->ntext && *n < (int)sz; i++)
+    *n += snprintf(out + *n, sz - *n, "%s%d", i ? ":" : "", ki->text[i]);
+}
+
+static int fmt_csi_u(char *out, size_t sz, KeyInfo *ki, int event,
+                     unsigned int mods, int flags, int serial) {
+  int n = 0, textfield, alt;
+  textfield = (flags & 8) && (flags & 16) && ki->ntext > 0;
+  alt = (flags & 4) && (mods & 1) && ki->shifted &&
+        ki->shifted != ki->code;
+
+  n += snprintf(out + n, sz - n, "\033[%d", ki->code);
+  if (alt)
+    n += snprintf(out + n, sz - n, ":%d", ki->shifted);
+  if (mods || event != 1 || textfield || serial) {
+    n += snprintf(out + n, sz - n, ";%d", mods + 1);
+    if (event != 1)
+      n += snprintf(out + n, sz - n, ":%d", event);
+  }
+  if (serial) {
+    n += snprintf(out + n, sz - n, ";");
+    if (textfield)
+      append_text(out, sz, &n, ki);
+    n += snprintf(out + n, sz - n, ";%d", serial);
+  } else if (textfield) {
+    n += snprintf(out + n, sz - n, ";");
+    append_text(out, sz, &n, ki);
+  }
+  n += snprintf(out + n, sz - n, "u");
+  return n;
+}
+
+static int fmt_final(char *out, size_t sz, KeyInfo *ki, int event,
+                     unsigned int mods, int serial) {
+  int n = 0;
+  if (!mods && event == 1 && !serial)
+    return snprintf(out, sz, "\033[%c", ki->code);
+  n += snprintf(out + n, sz - n, "\033[1;%d", mods + 1);
+  if (event != 1)
+    n += snprintf(out + n, sz - n, ":%d", event);
+  if (serial)
+    n += snprintf(out + n, sz - n, ";;%d", serial);
+  n += snprintf(out + n, sz - n, "%c", ki->code);
+  return n;
+}
+
+static int fmt_tilde(char *out, size_t sz, KeyInfo *ki, int event,
+                     unsigned int mods, int serial) {
+  int n = 0;
+  if (!mods && event == 1 && !serial)
+    return snprintf(out, sz, "\033[%d~", ki->code);
+  n += snprintf(out + n, sz - n, "\033[%d;%d", ki->code, mods + 1);
+  if (event != 1)
+    n += snprintf(out + n, sz - n, ":%d", event);
+  if (serial)
+    n += snprintf(out + n, sz - n, ";;%d", serial);
+  n += snprintf(out + n, sz - n, "~");
+  return n;
+}
+
+static int kitty_event(XKeyEvent *e, KeyInfo *ki, int event, int flags) {
+  int all = flags & 8;
+  unsigned int mods;
+  int serial, should = 0, n = 0;
+  char out[256];
+
+  if (event == 3 && !(flags & 2))
+    return 1;
+  if (event == 2 && !(flags & 2))
+    event = 1;
+  if (event == 3 && ki->kind == KEY_C0 && !all)
+    return 1;
+  if (event == 3) {
+    mods = eventmodbits(e, ki, 1, all);
+    should = ki->encoded;
+  } else {
+    mods = eventmodbits(e, ki, 0, all);
+    switch (ki->kind) {
+    case KEY_TEXT:
+      should = all || ((flags & 1) && (mods & 0x3e));
+      break;
+    case KEY_C0:
+      should = all;
+      break;
+    case KEY_FUNC_U:
+      if (ki->is_mod)
+        should = all;
+      else if (ki->code == 27)
+        should = (flags & 1) || all;
+      else
+        should = flags & (1 | 8 | 2 | 32);
+      break;
+    case KEY_FINAL:
+    case KEY_TILDE:
+      should = flags & (1 | 8 | 2 | 32);
+      break;
+    }
+    ki->encoded = should;
+  }
+  if (!should) {
+    if (event == 3)
+      return 1;
+    return 0;
+  }
+  serial = (flags & 32) ? tkbdnextserial() : 0;
+  if (ki->kind == KEY_FINAL)
+    n = fmt_final(out, sizeof(out), ki, event, mods, serial);
+  else if (ki->kind == KEY_TILDE)
+    n = fmt_tilde(out, sizeof(out), ki, event, mods, serial);
+  else
+    n = fmt_csi_u(out, sizeof(out), ki, event, mods, flags, serial);
+  if (n > 0)
+    ttywrite(out, n, 0);
+  return 1;
+}
+
+static int xterm_event(XKeyEvent *e, KeyInfo *ki, int event, int level) {
+  unsigned int mods;
+  int code, trigger = 0, len;
+  char out[48];
+
+  if (event == 3)
+    return 1;
+  if (!(ki->kind == KEY_TEXT || ki->kind == KEY_C0 ||
+        (ki->kind == KEY_FUNC_U && ki->code == 27)))
+    return 0;
+  mods = eventmodbits(e, ki, 0, 0);
+  if (ki->kind == KEY_TEXT && (mods & 1) && ki->shifted)
+    code = ki->shifted;
+  else
+    code = ki->code;
+  if (level == 1)
+    trigger = (mods & (2 | 8 | 16 | 32)) != 0;
+  else if (level == 2)
+    trigger = mods != 0;
+  else if (level == 3)
+    trigger = 1;
+  if (!trigger)
+    return 0;
+  len = snprintf(out, sizeof(out), "\033[27;%d;%d~", mods + 1, code);
+  ttywrite(out, len, 0);
+  return 1;
+}
+
 void kpress(XEvent *ev) {
   XKeyEvent *e = &ev->xkey;
   KeySym ksym;
@@ -2606,6 +3002,24 @@ void kpress(XEvent *ev) {
   Rune c;
   Status status;
   Shortcut *bp;
+  int kc = e->keycode;
+  int release = ev->type == KeyRelease;
+  int flags, xlevel, wasdown, evtype;
+  KeyInfo info;
+
+  if (kc < 0 || kc >= KEYCODE_MAX)
+    return;
+  if (release) {
+    if (kinfo[kc].active) {
+      info = kinfo[kc];
+      flags = tkbdflags();
+      if (flags)
+        kitty_event(e, &info, 3, flags);
+      kinfo[kc].active = 0;
+    }
+    keydown[kc] = 0;
+    return;
+  }
 
   if (xw.pointerisvisible) {
     XDefineCursor(xw.dpy, xw.win, xw.bpointer);
@@ -2632,6 +3046,32 @@ void kpress(XEvent *ev) {
   if (vikey(ksym, buf, len, e->state))
     return;
 
+  flags = tkbdflags();
+  xlevel = txtermmodifyotherkeys();
+  wasdown = keydown[kc];
+  evtype = wasdown ? 2 : 1;
+  if (flags || xlevel) {
+    fill_keyinfo(e, ksym, buf, len, &info);
+    if (flags) {
+      int handled = kitty_event(e, &info, evtype, flags);
+      kinfo[kc] = info;
+      kinfo[kc].active = 1;
+      keydown[kc] = 1;
+      if (handled)
+        return;
+      goto legacy;
+    } else {
+      int handled = xterm_event(e, &info, evtype, xlevel);
+      kinfo[kc] = info;
+      kinfo[kc].active = 1;
+      keydown[kc] = 1;
+      if (handled)
+        return;
+      goto legacy;
+    }
+  }
+
+legacy:
   /* 3. custom keys from config.h */
   if ((customkey = kmap(ksym, e->state))) {
     ttywrite(customkey, strlen(customkey), 1);

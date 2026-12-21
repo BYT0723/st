@@ -113,6 +113,9 @@ int tsyncout(void);
 int taltscroll(void);
 int tmousepixel(void);
 int taltactive(void);
+int tkbdflags(void);
+int txtermmodifyotherkeys(void);
+int tkbdnextserial(void);
 const char *tgetlink(int, int);
 void openurl(const char *);
 void ttywrite(const char *, size_t, int);
@@ -127,6 +130,7 @@ void selextend(int, int, int, int);
 int selected(int, int);
 char *getsel(void);
 
+size_t utf8decode(const char *, Rune *, size_t);
 size_t utf8encode(Rune, char *);
 
 void *xmalloc(size_t);

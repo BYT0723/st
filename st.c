@@ -235,7 +235,7 @@ static void selnormalize(void);
 static void selscroll(int, int);
 static void selsnap(int *, int *, int);
 
-static size_t utf8decode(const char *, Rune *, size_t);
+size_t utf8decode(const char *, Rune *, size_t);
 static Rune utf8decodebyte(char, size_t *);
 static char utf8encodebyte(Rune, size_t);
 static size_t utf8validate(Rune *, size_t);
@@ -264,6 +264,16 @@ static int icon_title_sp;
 static Selection sel;
 static CSIEscape csiescseq;
 static STREscape strescseq;
+#define KBD_FLAGS_MASK 63
+#define KBD_STACK_MAX 64
+struct KbdState {
+  int flags;
+  int sp;
+  int stack[KBD_STACK_MAX];
+};
+static struct KbdState kbdstate[2];
+static int modifyotherkeys;
+static int kbdserial = 1;
 static int iofd = 1;
 static int cmdfd;
 static pid_t pid;
@@ -1078,12 +1088,74 @@ const char *tgetlink(int x, int y) {
   return links[id - 1];
 }
 
+static void kbd_reset(void) {
+  memset(kbdstate, 0, sizeof(kbdstate));
+  modifyotherkeys = 0;
+  kbdserial = 1;
+}
+
+static int kbd_screen(void) {
+  return IS_SET(MODE_ALTSCREEN) ? 1 : 0;
+}
+
+int tkbdflags(void) { return kbdstate[kbd_screen()].flags & KBD_FLAGS_MASK; }
+
+int txtermmodifyotherkeys(void) { return modifyotherkeys; }
+
+int tkbdnextserial(void) {
+  int serial = kbdserial;
+  if (kbdserial >= 2147483647)
+    kbdserial = 1;
+  else
+    kbdserial++;
+  return serial;
+}
+
+static void kbdhandle_u(void) {
+  struct KbdState *ks = &kbdstate[kbd_screen()];
+  int flags = csiescseq.narg > 0 ? csiescseq.arg[0] : 0;
+
+  if (csiescseq.prefix == '?') {
+    char buf[24];
+    int len = snprintf(buf, sizeof(buf), "\033[?%du", ks->flags & KBD_FLAGS_MASK);
+    ttywrite(buf, len, 0);
+    return;
+  }
+  flags &= KBD_FLAGS_MASK;
+  if (csiescseq.prefix == '=') {
+    int mode = csiescseq.narg > 1 ? csiescseq.arg[1] : 1;
+    if (mode == 1)
+      ks->flags = flags;
+    else if (mode == 2)
+      ks->flags |= flags;
+    else if (mode == 3)
+      ks->flags &= ~flags;
+  } else if (csiescseq.prefix == '>') {
+    if (ks->sp < KBD_STACK_MAX)
+      ks->stack[ks->sp++] = ks->flags;
+    else {
+      memmove(ks->stack, ks->stack + 1, sizeof(int) * (KBD_STACK_MAX - 1));
+      ks->stack[KBD_STACK_MAX - 1] = ks->flags;
+    }
+    ks->flags = flags;
+  } else if (csiescseq.prefix == '<') {
+    int n = csiescseq.narg > 0 ? csiescseq.arg[0] : 1;
+    if (n <= 0)
+      n = 1;
+    while (n-- > 0 && ks->sp > 0)
+      ks->flags = ks->stack[--ks->sp];
+    if (ks->sp == 0)
+      ks->flags = 0;
+  }
+}
+
 void treset(void) {
   uint i;
 
   linkreset();
   title_reset();
   osc_state_reset();
+  kbd_reset();
   term.c = (TCursor){{.mode = ATTR_NULL, .fg = defaultfg, .bg = defaultbg},
                      .x = 0,
                      .y = 0,
@@ -1271,7 +1343,7 @@ void csiparse(void) {
   csiescseq.narg = 0;
   csiescseq.priv = 0;
   csiescseq.prefix = 0;
-  if (*p == '?' || *p == '>') {
+  if (*p == '?' || *p == '>' || *p == '=' || *p == '<') {
     csiescseq.prefix = *p;
     csiescseq.priv = (*p == '?');
     p++;
@@ -1792,8 +1864,12 @@ void csihandle(void) {
   char buf[40];
   int len;
 
-  if (csiescseq.prefix == '>' && csiescseq.mode[0] != 'c' &&
-      csiescseq.mode[0] != 'q')
+  if (csiescseq.prefix == '>') {
+    char mode = csiescseq.mode[0];
+    if (mode != 'c' && mode != 'q' && mode != 'm' && mode != 'u')
+      return;
+  } else if ((csiescseq.prefix == '=' || csiescseq.prefix == '<') &&
+             csiescseq.mode[0] != 'u')
     return;
 
   switch (csiescseq.mode[0]) {
@@ -1977,7 +2053,20 @@ void csihandle(void) {
     tsetmode(csiescseq.priv, 1, csiescseq.arg, csiescseq.narg);
     break;
   case 'm': /* SGR -- Terminal attribute (color) */
-    tsetattr(csiescseq.arg, csiescseq.narg);
+    if (csiescseq.prefix == '>') {
+      if (csiescseq.narg < 1 || csiescseq.arg[0] != 4)
+        break;
+      if (csiescseq.narg < 2)
+        modifyotherkeys = 0;
+      else if (BETWEEN(csiescseq.arg[1], 0, 3))
+        modifyotherkeys = csiescseq.arg[1];
+    } else if (csiescseq.prefix == '?') {
+      if (csiescseq.narg < 1 || csiescseq.arg[0] != 4)
+        break;
+      len = snprintf(buf, sizeof(buf), "\033[>4;%dm", modifyotherkeys);
+      ttywrite(buf, len, 0);
+    } else if (!csiescseq.prefix)
+      tsetattr(csiescseq.arg, csiescseq.narg);
     break;
   case 'n': /* DSR – Device Status Report (cursor position) */
     if (csiescseq.priv && csiescseq.arg[0] == 996) {
@@ -2004,8 +2093,11 @@ void csihandle(void) {
   case 's': /* DECSC -- Save cursor position (ANSI.SYS) */
     tcursor(CURSOR_SAVE);
     break;
-  case 'u': /* DECRC -- Restore cursor position (ANSI.SYS) */
-    tcursor(CURSOR_LOAD);
+  case 'u': /* DECRC -- Restore cursor position / keyboard protocol */
+    if (csiescseq.prefix)
+      kbdhandle_u();
+    else
+      tcursor(CURSOR_LOAD);
     break;
   case '$':
     if (csiescseq.mode[1] == 'p') {
