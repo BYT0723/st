@@ -1721,10 +1721,15 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
   }
 
   if (IS_TRUECOL(base.bg)) {
-    colbg.alpha = 0xffff;
+    colbg.alpha = (unsigned short)(0xffff * alpha);
     colbg.green = TRUEGREEN(base.bg);
     colbg.red = TRUERED(base.bg);
     colbg.blue = TRUEBLUE(base.bg);
+    XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg, &truebg);
+    bg = &truebg;
+  } else if (alpha < 1.0 && base.bg != defaultbg) {
+    colbg = dc.col[base.bg].color;
+    colbg.alpha = (unsigned short)(0xffff * alpha);
     XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg, &truebg);
     bg = &truebg;
   } else {
