@@ -9,9 +9,9 @@
  * font: see http://freedesktop.org/software/fontconfig/fontconfig-user.html
  */
 static char *fonts[] = {
-    "CaskaydiaCove Nerd Font:antialias=true:autohint=true",
-    "Symbols Nerd Font Mono:antialias=true:autohint=true",
-    "Noto Sans Mono CJK SC:antialias=true:autohint=true",
+    "CaskaydiaCove Nerd Font",
+    "Symbols Nerd Font Mono",
+    "Noto Sans Mono CJK SC",
     // "Xiaolai Mono SC:antialias=true:autohint=true",
     // "LXGW WenKai Mono:antialias=true:autohint=true",
 };
