@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check that st reloads st.col_* and Xcursor resources in place when
+# Check that st reloads palette.* and Xcursor resources in place when
 # RESOURCE_MANAGER changes (xrdb -load/-merge), without restarting.
 #
 # Needs Xvfb, xrdb, xdotool, cc and python3-Xlib.
@@ -40,48 +40,48 @@ until xrdb -query >/dev/null 2>&1; do
 done
 
 cat >"$WORK/old.xrdb" <<'EOF'
-st.col_black: #15161e
-st.col_red: #f7768e
-st.col_green: #9ece6a
-st.col_yellow: #e0af68
-st.col_blue: #7aa2f7
-st.col_magenta: #bb9af7
-st.col_cyan: #7dcfff
-st.col_white: #a9b1d6
-st.col_bright_black: #414868
-st.col_bright_red: #f7768e
-st.col_bright_green: #9ece6a
-st.col_bright_yellow: #e0af68
-st.col_bright_blue: #7aa2f7
-st.col_bright_magenta: #bb9af7
-st.col_bright_cyan: #7dcfff
-st.col_bright_white: #c0caf5
-st.col_foreground: #c0caf5
-st.col_background: #1a1b26
-st.col_cursor: #c0caf5
-st.col_reverse_cursor: #33467c
+palette.color0: #15161e
+palette.color1: #f7768e
+palette.color2: #9ece6a
+palette.color3: #e0af68
+palette.color4: #7aa2f7
+palette.color5: #bb9af7
+palette.color6: #7dcfff
+palette.color7: #a9b1d6
+palette.color8: #414868
+palette.color9: #ff899d
+palette.color10: #9fe044
+palette.color11: #faba4a
+palette.color12: #8db0ff
+palette.color13: #c7a9ff
+palette.color14: #a4daff
+palette.color15: #c0caf5
+palette.background: #1a1b26
+palette.foreground: #c0caf5
+palette.cursor: #c0caf5
+palette.reverse_cursor: #1a1b26
 EOF
 cat >"$WORK/new.xrdb" <<'EOF'
-st.col_black: #e9e9ed
-st.col_red: #f52a65
-st.col_green: #587539
-st.col_yellow: #8c6c3e
-st.col_blue: #2e7de9
-st.col_magenta: #9854f1
-st.col_cyan: #007197
-st.col_white: #6172b0
-st.col_bright_black: #a1a6c5
-st.col_bright_red: #f52a65
-st.col_bright_green: #587539
-st.col_bright_yellow: #8c6c3e
-st.col_bright_blue: #2e7de9
-st.col_bright_magenta: #9854f1
-st.col_bright_cyan: #007197
-st.col_bright_white: #3760bf
-st.col_foreground: #3760bf
-st.col_background: #e1e2e7
-st.col_cursor: #3760bf
-st.col_reverse_cursor: #99a7df
+palette.color0: #b4b5b9
+palette.color1: #f52a65
+palette.color2: #587539
+palette.color3: #8c6c3e
+palette.color4: #2e7de9
+palette.color5: #9854f1
+palette.color6: #007197
+palette.color7: #6172b0
+palette.color8: #a1a6c5
+palette.color9: #ff4774
+palette.color10: #5c8524
+palette.color11: #a27629
+palette.color12: #358aff
+palette.color13: #a463ff
+palette.color14: #007ea8
+palette.color15: #3760bf
+palette.background: #e1e2e7
+palette.foreground: #3760bf
+palette.cursor: #3760bf
+palette.reverse_cursor: #e1e2e7
 EOF
 
 CURSOR_TEST=0
@@ -144,7 +144,7 @@ EOF
 
 xrdb -load "$WORK/old.xrdb"
 "$BIN" -g 80x20 -e sh -c \
-  'printf "\033[40m          \033[0m\033[100m          \033[0m\033[41m          \033[0m\033[47m          \033[0m\033[107m          \033[0m\n"; exec cat' \
+  'printf "\033[40m          \033[0m\033[100m          \033[0m\033[41m          \033[0m\033[101m          \033[0m\033[47m          \033[0m\033[107m          \033[0m\n"; exec cat' \
   >"$WORK/st.log" 2>&1 &
 STPID=$!
 
@@ -188,7 +188,7 @@ fi
 
 OLD_COLORS=$(window_colors)
 expect_colors startup "$OLD_COLORS" \
-  1a1b26 15161e 414868 f7768e a9b1d6 c0caf5
+  1a1b26 15161e 414868 f7768e ff899d a9b1d6 c0caf5
 
 # ---- live update ----
 xrdb -merge "$WORK/new.xrdb"
@@ -198,8 +198,8 @@ kill -0 "$STPID" 2>/dev/null || {
 }
 NEW_COLORS=$(window_colors)
 expect_colors reload "$NEW_COLORS" \
-  e1e2e7 e9e9ed a1a6c5 f52a65 6172b0 3760bf
-for c in 1a1b26 15161e 414868 f7768e a9b1d6 c0caf5; do
+  e1e2e7 b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
+for c in 1a1b26 15161e 414868 f7768e ff899d a9b1d6 c0caf5; do
   case " $NEW_COLORS " in
     *" $c "*) echo "FAIL: old palette colour #$c still present"; exit 1 ;;
   esac
@@ -219,12 +219,12 @@ if [ "$CURSOR_TEST" = 1 ]; then
 fi
 
 # ---- malformed and missing resources keep the current palette/cursor ----
-sed 's/^st\.col_cyan: .*/st.col_cyan: not-a-colour/' "$WORK/new.xrdb" \
+sed 's/^palette\.color6: .*/palette.color6: not-a-colour/' "$WORK/new.xrdb" \
   >"$WORK/bad.xrdb"
 xrdb -load "$WORK/bad.xrdb"
 sleep 0.4
 expect_colors malformed "$(window_colors)" \
-  e1e2e7 e9e9ed a1a6c5 f52a65 6172b0 3760bf
+  e1e2e7 b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
 if [ "$CURSOR_TEST" = 1 ]; then
   [ "$("$WORK/cursorprobe")" = "$CUR_NEW" ] || {
     echo "FAIL: malformed xrdb changed cursor"; exit 1
@@ -234,7 +234,7 @@ fi
 xrdb -remove
 sleep 0.4
 expect_colors missing "$(window_colors)" \
-  e1e2e7 e9e9ed a1a6c5 f52a65 6172b0 3760bf
+  e1e2e7 b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
 if [ "$CURSOR_TEST" = 1 ]; then
   [ "$("$WORK/cursorprobe")" = "$CUR_NEW" ] || {
     echo "FAIL: missing RESOURCE_MANAGER changed cursor"; exit 1
@@ -244,4 +244,4 @@ kill -0 "$STPID" 2>/dev/null || {
   echo "FAIL: st died during error cases"; exit 1
 }
 
-echo "PASS: live theme reload updated full st.col_* palette/cursor (pid $STPID)"
+echo "PASS: live theme reload updated full palette.*/cursor (pid $STPID)"

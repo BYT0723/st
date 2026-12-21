@@ -821,16 +821,16 @@ static int validhexcolor(const char *s) {
 
 static void xloadtheme(void) {
   static const char *names[THEME_COLORS] = {
-      "st.col_black",          "st.col_red",
-      "st.col_green",          "st.col_yellow",
-      "st.col_blue",           "st.col_magenta",
-      "st.col_cyan",           "st.col_white",
-      "st.col_bright_black",   "st.col_bright_red",
-      "st.col_bright_green",   "st.col_bright_yellow",
-      "st.col_bright_blue",    "st.col_bright_magenta",
-      "st.col_bright_cyan",    "st.col_bright_white",
-      "st.col_foreground",     "st.col_background",
-      "st.col_cursor",         "st.col_reverse_cursor",
+      "palette.color0",         "palette.color1",
+      "palette.color2",         "palette.color3",
+      "palette.color4",         "palette.color5",
+      "palette.color6",         "palette.color7",
+      "palette.color8",         "palette.color9",
+      "palette.color10",        "palette.color11",
+      "palette.color12",        "palette.color13",
+      "palette.color14",        "palette.color15",
+      "palette.foreground",     "palette.background",
+      "palette.cursor",         "palette.reverse_cursor",
   };
   XrmDatabase xrdb;
   char *resm, *s;
