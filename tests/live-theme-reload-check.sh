@@ -1,0 +1,247 @@
+#!/bin/sh
+# Check that st reloads st.col_* and Xcursor resources in place when
+# RESOURCE_MANAGER changes (xrdb -load/-merge), without restarting.
+#
+# Needs Xvfb, xrdb, xdotool, cc and python3-Xlib.
+# Run: ./tests/live-theme-reload-check.sh [display]
+set -eu
+
+DISPLAY_NUM=${1:-:94}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BIN=${BIN:-$ROOT/st}
+
+for cmd in Xvfb xrdb xdotool cc python3; do
+  command -v "$cmd" >/dev/null || { echo "SKIP: $cmd not installed"; exit 0; }
+done
+python3 -c 'import Xlib' 2>/dev/null ||
+  { echo "SKIP: python3-Xlib not installed"; exit 0; }
+[ -x "$BIN" ] || { echo "FAIL: $BIN missing; build st first"; exit 1; }
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/st-theme.XXXXXX")
+STPID=
+XVFBPID=
+cleanup() {
+  [ -n "$STPID" ] && kill "$STPID" 2>/dev/null || true
+  [ -n "$XVFBPID" ] && kill "$XVFBPID" 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+DISPLAY=$DISPLAY_NUM
+export DISPLAY
+Xvfb "$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp -noreset \
+  >"$WORK/xvfb.log" 2>&1 &
+XVFBPID=$!
+i=0
+until xrdb -query >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
+  sleep 0.1
+done
+
+cat >"$WORK/old.xrdb" <<'EOF'
+st.col_black: #15161e
+st.col_red: #f7768e
+st.col_green: #9ece6a
+st.col_yellow: #e0af68
+st.col_blue: #7aa2f7
+st.col_magenta: #bb9af7
+st.col_cyan: #7dcfff
+st.col_white: #a9b1d6
+st.col_bright_black: #414868
+st.col_bright_red: #f7768e
+st.col_bright_green: #9ece6a
+st.col_bright_yellow: #e0af68
+st.col_bright_blue: #7aa2f7
+st.col_bright_magenta: #bb9af7
+st.col_bright_cyan: #7dcfff
+st.col_bright_white: #c0caf5
+st.col_foreground: #c0caf5
+st.col_background: #1a1b26
+st.col_cursor: #c0caf5
+st.col_reverse_cursor: #33467c
+EOF
+cat >"$WORK/new.xrdb" <<'EOF'
+st.col_black: #e9e9ed
+st.col_red: #f52a65
+st.col_green: #587539
+st.col_yellow: #8c6c3e
+st.col_blue: #2e7de9
+st.col_magenta: #9854f1
+st.col_cyan: #007197
+st.col_white: #6172b0
+st.col_bright_black: #a1a6c5
+st.col_bright_red: #f52a65
+st.col_bright_green: #587539
+st.col_bright_yellow: #8c6c3e
+st.col_bright_blue: #2e7de9
+st.col_bright_magenta: #9854f1
+st.col_bright_cyan: #007197
+st.col_bright_white: #3760bf
+st.col_foreground: #3760bf
+st.col_background: #e1e2e7
+st.col_cursor: #3760bf
+st.col_reverse_cursor: #99a7df
+EOF
+
+CURSOR_TEST=0
+if [ -f /usr/share/icons/Adwaita/cursors/xterm ] &&
+   [ -f /usr/share/icons/Bibata-Modern-Ice/cursors/xterm ]; then
+  CURSOR_TEST=1
+  printf 'Xcursor.theme: Adwaita\nXcursor.size: 24\n' >>"$WORK/old.xrdb"
+  printf 'Xcursor.theme: Bibata-Modern-Ice\nXcursor.size: 32\n' >>"$WORK/new.xrdb"
+  cat >"$WORK/cursorprobe.c" <<'EOF'
+#include <X11/Xlib.h>
+#include <X11/extensions/Xfixes.h>
+#include <stdint.h>
+#include <stdio.h>
+int main(void) {
+  Display *d = XOpenDisplay(NULL);
+  XFixesCursorImage *img;
+  uint64_t h = 1469598103934665603ULL;
+  int i;
+  if (!d) return 1;
+  img = XFixesGetCursorImage(d);
+  if (!img) return 1;
+  for (i = 0; i < img->width * img->height; i++) {
+    h ^= (uint64_t)img->pixels[i];
+    h *= 1099511628211ULL;
+  }
+  printf("%d %d %llx\n", img->width, img->height, (unsigned long long)h);
+  XFree(img);
+  XCloseDisplay(d);
+  return 0;
+}
+EOF
+  if ! cc -O1 -Wall -o "$WORK/cursorprobe" "$WORK/cursorprobe.c" \
+      -lX11 -lXfixes 2>/dev/null; then
+    echo "SKIP: cursor assertions (Xfixes dev unavailable)"
+    CURSOR_TEST=0
+  fi
+fi
+
+cat >"$WORK/probe.py" <<'EOF'
+import sys
+from Xlib import X, display
+
+d = display.Display()
+root = d.screen().root
+
+if sys.argv[1] == 'pos':
+    w = d.create_resource_object('window', int(sys.argv[2], 0))
+    g = w.get_geometry()
+    t = w.translate_coords(root, 0, 0)
+    print('%d %d %d %d' % (t.x, t.y, g.width, g.height))
+elif sys.argv[1] == 'colors':
+    x, y, w, h = map(int, sys.argv[2:6])
+    img = root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff)
+    b = img.data
+    cols = set()
+    for i in range(0, len(b), 4):
+        cols.add('%02x%02x%02x' % (b[i + 2], b[i + 1], b[i]))
+    print(' '.join(sorted(cols)))
+EOF
+
+xrdb -load "$WORK/old.xrdb"
+"$BIN" -g 80x20 -e sh -c \
+  'printf "\033[40m          \033[0m\033[100m          \033[0m\033[41m          \033[0m\033[47m          \033[0m\033[107m          \033[0m\n"; exec cat' \
+  >"$WORK/st.log" 2>&1 &
+STPID=$!
+
+WID=
+i=0
+while [ -z "$WID" ] && [ "$i" -lt 30 ]; do
+  WID=$(xdotool search --class st 2>/dev/null | head -n 1 || true)
+  [ -n "$WID" ] || sleep 0.1
+  i=$((i + 1))
+done
+[ -n "$WID" ] || { echo "FAIL: st window did not appear"; cat "$WORK/st.log"; exit 1; }
+sleep 0.8
+
+set -- $(python3 "$WORK/probe.py" pos "$WID")
+X=$1 Y=$2 W=$3 H=$4
+CELL_X=$((X + 5))
+CELL_Y=$((Y + 5))
+
+window_colors() {
+  python3 "$WORK/probe.py" colors "$X" "$Y" "$W" "$H"
+}
+
+expect_colors() { # label colors...
+  local label=$1 colors=$2 c
+  shift 2
+  for c in "$@"; do
+    case " $colors " in
+      *" $c "*) ;;
+      *) echo "FAIL: $label missing #$c"; exit 1 ;;
+    esac
+  done
+}
+
+xdotool mousemove "$CELL_X" "$CELL_Y"
+sleep 0.1
+
+CUR_OLD=
+if [ "$CURSOR_TEST" = 1 ]; then
+  CUR_OLD=$("$WORK/cursorprobe")
+fi
+
+OLD_COLORS=$(window_colors)
+expect_colors startup "$OLD_COLORS" \
+  1a1b26 15161e 414868 f7768e a9b1d6 c0caf5
+
+# ---- live update ----
+xrdb -merge "$WORK/new.xrdb"
+sleep 0.6
+kill -0 "$STPID" 2>/dev/null || {
+  echo "FAIL: st exited on theme change"; cat "$WORK/st.log"; exit 1
+}
+NEW_COLORS=$(window_colors)
+expect_colors reload "$NEW_COLORS" \
+  e1e2e7 e9e9ed a1a6c5 f52a65 6172b0 3760bf
+for c in 1a1b26 15161e 414868 f7768e a9b1d6 c0caf5; do
+  case " $NEW_COLORS " in
+    *" $c "*) echo "FAIL: old palette colour #$c still present"; exit 1 ;;
+  esac
+done
+CUR_NEW=
+if [ "$CURSOR_TEST" = 1 ]; then
+  xdotool mousemove "$((CELL_X + 1))" "$CELL_Y"
+  sleep 0.1
+  CUR_NEW=$("$WORK/cursorprobe")
+  [ "$CUR_NEW" != "$CUR_OLD" ] || {
+    echo "FAIL: cursor did not reload ($CUR_NEW)"; exit 1
+  }
+  set -- $CUR_NEW
+  [ "$1 $2" = "32 32" ] || {
+    echo "FAIL: cursor size did not update to 32 ($1x$2)"; exit 1
+  }
+fi
+
+# ---- malformed and missing resources keep the current palette/cursor ----
+sed 's/^st\.col_cyan: .*/st.col_cyan: not-a-colour/' "$WORK/new.xrdb" \
+  >"$WORK/bad.xrdb"
+xrdb -load "$WORK/bad.xrdb"
+sleep 0.4
+expect_colors malformed "$(window_colors)" \
+  e1e2e7 e9e9ed a1a6c5 f52a65 6172b0 3760bf
+if [ "$CURSOR_TEST" = 1 ]; then
+  [ "$("$WORK/cursorprobe")" = "$CUR_NEW" ] || {
+    echo "FAIL: malformed xrdb changed cursor"; exit 1
+  }
+fi
+
+xrdb -remove
+sleep 0.4
+expect_colors missing "$(window_colors)" \
+  e1e2e7 e9e9ed a1a6c5 f52a65 6172b0 3760bf
+if [ "$CURSOR_TEST" = 1 ]; then
+  [ "$("$WORK/cursorprobe")" = "$CUR_NEW" ] || {
+    echo "FAIL: missing RESOURCE_MANAGER changed cursor"; exit 1
+  }
+fi
+kill -0 "$STPID" 2>/dev/null || {
+  echo "FAIL: st died during error cases"; exit 1
+}
+
+echo "PASS: live theme reload updated full st.col_* palette/cursor (pid $STPID)"

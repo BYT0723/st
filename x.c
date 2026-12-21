@@ -1,10 +1,13 @@
 /* See LICENSE for license details. */
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
+#include <X11/Xcursor/Xcursor.h>
 #include <X11/Xft/Xft.h>
 #include <X11/Xlib.h>
+#include <X11/Xresource.h>
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
+#include <ctype.h>
 #include <errno.h>
 #include <libgen.h>
 #include <limits.h>
@@ -199,6 +202,7 @@ static void brelease(XEvent *);
 static void bpress(XEvent *);
 static void bmotion(XEvent *);
 static void propnotify(XEvent *);
+static void reloadtheme(void);
 static void selnotify(XEvent *);
 static void selclear_(XEvent *);
 static void selrequest(XEvent *);
@@ -273,6 +277,20 @@ static char *opt_title = NULL;
 static int oldbutton = 3; /* button event on startup: 3 = release */
 
 int usealtcolors = 0; /* 1 to use alternate palette */
+
+enum {
+  THEME_FG = 16,
+  THEME_BG,
+  THEME_CS,
+  THEME_RCS,
+  THEME_COLORS,
+};
+
+static char themecolors[THEME_COLORS][8];
+static unsigned int themecolormask;
+static char *cursortheme;
+static int cursorsize;
+static int cursorsdirty;
 
 void clipcopy(const Arg *dummy) {
   Atom clipboard;
@@ -487,6 +505,12 @@ void propnotify(XEvent *e) {
   Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
 
   xpev = &e->xproperty;
+  if (xpev->state == PropertyNewValue &&
+      xpev->window == DefaultRootWindow(xw.dpy) &&
+      xpev->atom == XA_RESOURCE_MANAGER) {
+    reloadtheme();
+    return;
+  }
   if (xpev->state == PropertyNewValue &&
       (xpev->atom == XA_PRIMARY || xpev->atom == clipboard)) {
     selnotify(e);
@@ -740,8 +764,115 @@ void xresize(int col, int row) {
 
 ushort sixd_to_16bit(int x) { return x == 0 ? 0 : 0x3737 + 0x2828 * x; }
 
+static char *rootresourcemanager(void) {
+  Atom type;
+  int format;
+  unsigned long n, after;
+  unsigned char *prop = NULL;
+  char *res;
+
+  if (XGetWindowProperty(xw.dpy, DefaultRootWindow(xw.dpy),
+                         XA_RESOURCE_MANAGER, 0, 0x1fffffffL, False,
+                         XA_STRING, &type, &format, &n, &after,
+                         &prop) != Success)
+    return NULL;
+  if (!prop || type != XA_STRING || format != 8 || n == 0) {
+    if (prop)
+      XFree(prop);
+    return NULL;
+  }
+  res = xmalloc(n + 1);
+  memcpy(res, prop, n);
+  res[n] = '\0';
+  XFree(prop);
+  return res;
+}
+
+static char *xrdbstring(XrmDatabase xrdb, const char *name) {
+  char *type, *s;
+  XrmValue value;
+  size_t len = 0;
+
+  if (!XrmGetResource(xrdb, name, NULL, &type, &value) || !value.addr)
+    return NULL;
+  while (len < value.size && value.addr[len])
+    len++;
+  while (len > 0 &&
+         (value.addr[len - 1] == ' ' || value.addr[len - 1] == '\t'))
+    len--;
+  if (len == 0)
+    return NULL;
+  s = xmalloc(len + 1);
+  memcpy(s, value.addr, len);
+  s[len] = '\0';
+  return s;
+}
+
+static int validhexcolor(const char *s) {
+  int i;
+
+  if (!s || s[0] != '#' || strlen(s) != 7)
+    return 0;
+  for (i = 1; i < 7; i++)
+    if (!isxdigit((unsigned char)s[i]))
+      return 0;
+  return 1;
+}
+
+static void xloadtheme(void) {
+  static const char *names[THEME_COLORS] = {
+      "st.col_black",          "st.col_red",
+      "st.col_green",          "st.col_yellow",
+      "st.col_blue",           "st.col_magenta",
+      "st.col_cyan",           "st.col_white",
+      "st.col_bright_black",   "st.col_bright_red",
+      "st.col_bright_green",   "st.col_bright_yellow",
+      "st.col_bright_blue",    "st.col_bright_magenta",
+      "st.col_bright_cyan",    "st.col_bright_white",
+      "st.col_foreground",     "st.col_background",
+      "st.col_cursor",         "st.col_reverse_cursor",
+  };
+  XrmDatabase xrdb;
+  char *resm, *s;
+  char colors[THEME_COLORS][8];
+  int i, j;
+
+  if (!(resm = rootresourcemanager()))
+    return;
+  xrdb = XrmGetStringDatabase(resm);
+  free(resm);
+  if (!xrdb)
+    return;
+  for (i = 0; i < THEME_COLORS; i++) {
+    s = xrdbstring(xrdb, names[i]);
+    if (!s || !validhexcolor(s)) {
+      free(s);
+      XrmDestroyDatabase(xrdb);
+      return;
+    }
+    memcpy(colors[i], s, 7);
+    colors[i][7] = '\0';
+    for (j = 1; j < 7; j++)
+      colors[i][j] = tolower((unsigned char)colors[i][j]);
+    free(s);
+  }
+  XrmDestroyDatabase(xrdb);
+  memcpy(themecolors, colors, sizeof(themecolors));
+  themecolormask = (1U << THEME_COLORS) - 1;
+}
+
 const char *getcolorname(int i) {
-  return (usealtcolors) ? getcolorname(i) : colorname[i];
+  if (i >= 0 && i < 16 && (themecolormask & (1U << i)))
+    return themecolors[i];
+  if (i == (int)defaultfg && (themecolormask & (1U << THEME_FG)))
+    return themecolors[THEME_FG];
+  if (i == (int)defaultbg && (themecolormask & (1U << THEME_BG)))
+    return themecolors[THEME_BG];
+  if (i == (int)defaultcs && (themecolormask & (1U << THEME_CS)))
+    return themecolors[THEME_CS];
+  if (i == (int)defaultrcs && (themecolormask & (1U << THEME_RCS)))
+    return themecolors[THEME_RCS];
+  return colorname[i];
 }
 
 int xloadcolor(int i, const char *name, Color *ncolor) {
@@ -808,6 +939,106 @@ int xsetcolorname(int x, const char *name) {
   dc.col[x] = ncolor;
 
   return 0;
+}
+
+static void loadcursorresources(void) {
+  XrmDatabase xrdb;
+  char *resm, *theme = NULL, *s;
+  const char *env;
+  int size = 0;
+
+  if ((env = getenv("XCURSOR_THEME")) && *env)
+    theme = xstrdup(env);
+  if ((env = getenv("XCURSOR_SIZE")) && atoi(env) > 0)
+    size = atoi(env);
+  if (!theme || size <= 0) {
+    resm = rootresourcemanager();
+    if (resm) {
+      xrdb = XrmGetStringDatabase(resm);
+      free(resm);
+      if (xrdb) {
+        if (!theme)
+          theme = xrdbstring(xrdb, "Xcursor.theme");
+        if (size <= 0) {
+          s = xrdbstring(xrdb, "Xcursor.size");
+          if (s) {
+            size = atoi(s);
+            free(s);
+            if (size <= 0 || size > 1024)
+              size = 0;
+          }
+        }
+        XrmDestroyDatabase(xrdb);
+      }
+    }
+  }
+  if (!theme) {
+    env = cursortheme ? cursortheme : XcursorGetTheme(xw.dpy);
+    if (!env || !*env)
+      env = "default";
+    theme = xstrdup(env);
+  }
+  if (size <= 0)
+    size = cursorsize > 0 ? cursorsize : XcursorGetDefaultSize(xw.dpy);
+  if (!cursortheme || cursorsize != size || strcmp(cursortheme, theme) != 0)
+    cursorsdirty = 1;
+  free(cursortheme);
+  cursortheme = theme;
+  cursorsize = size;
+}
+
+static void getmousecolors(XColor *fg, XColor *bg) {
+  if (XParseColor(xw.dpy, xw.cmap, getcolorname(mousefg), fg) == 0) {
+    fg->red = fg->green = fg->blue = 0xffff;
+  }
+  if (XParseColor(xw.dpy, xw.cmap, getcolorname(mousebg), bg) == 0) {
+    bg->red = bg->green = bg->blue = 0x0000;
+  }
+}
+
+static Cursor createpointer(const char *theme, int size) {
+  Cursor cursor = None;
+  XColor fg, bg;
+  XcursorImages *images;
+
+  if (theme && size > 0 &&
+      (images = XcursorShapeLoadImages(mouseshape, theme, size))) {
+    cursor = XcursorImagesLoadCursor(xw.dpy, images);
+    XcursorImagesDestroy(images);
+  }
+  if (!cursor) {
+    cursor = XCreateFontCursor(xw.dpy, mouseshape);
+    getmousecolors(&fg, &bg);
+    XRecolorCursor(xw.dpy, cursor, &fg, &bg);
+  }
+  return cursor;
+}
+
+static void reloadcursors(void) {
+  Cursor cursor;
+
+  if (!cursorsdirty)
+    return;
+  cursor = createpointer(cursortheme, cursorsize);
+  if (!cursor)
+    return;
+  if (xw.pointerisvisible)
+    XDefineCursor(xw.dpy, xw.win, cursor);
+  if (xw.vpointer)
+    XFreeCursor(xw.dpy, xw.vpointer);
+  xw.vpointer = cursor;
+  cursorsdirty = 0;
+}
+
+static void reloadtheme(void) {
+  xloadtheme();
+  xloadcols();
+  loadcursorresources();
+  reloadcursors();
+  XSetWindowBackground(xw.dpy, xw.win, dc.col[defaultbg].pixel);
+  XSetWindowBorder(xw.dpy, xw.win, dc.col[defaultbg].pixel);
+  XSetForeground(xw.dpy, dc.gc, dc.col[defaultbg].pixel);
+  redraw();
 }
 
 /*
@@ -1171,6 +1402,9 @@ void xinit(int cols, int rows) {
   if (!(xw.dpy = XOpenDisplay(NULL)))
     die("can't open display\n");
   xw.scr = XDefaultScreen(xw.dpy);
+  XSelectInput(xw.dpy, DefaultRootWindow(xw.dpy), PropertyChangeMask);
+  xloadtheme();
+  loadcursorresources();
 
   if (!(opt_embed && (parent = strtol(opt_embed, NULL, 0)))) {
     parent = XRootWindow(xw.dpy, xw.scr);
@@ -1240,24 +1474,13 @@ void xinit(int cols, int rows) {
                                    NULL);
   }
 
-  /* white cursor, black outline */
+  /* themed pointer, core shape fallback; blank cursor while typing */
   xw.pointerisvisible = 1;
-  xw.vpointer = XCreateFontCursor(xw.dpy, mouseshape);
+  xw.vpointer = createpointer(cursortheme, cursorsize);
   XDefineCursor(xw.dpy, xw.win, xw.vpointer);
+  cursorsdirty = 0;
 
-  if (XParseColor(xw.dpy, xw.cmap, getcolorname(mousefg), &xmousefg) == 0) {
-    xmousefg.red = 0xffff;
-    xmousefg.green = 0xffff;
-    xmousefg.blue = 0xffff;
-  }
-
-  if (XParseColor(xw.dpy, xw.cmap, getcolorname(mousebg), &xmousebg) == 0) {
-    xmousebg.red = 0x0000;
-    xmousebg.green = 0x0000;
-    xmousebg.blue = 0x0000;
-  }
-
-  XRecolorCursor(xw.dpy, xw.vpointer, &xmousefg, &xmousebg);
+  getmousecolors(&xmousefg, &xmousebg);
   blankpm = XCreateBitmapFromData(xw.dpy, xw.win, &(char){0}, 1, 1);
   xw.bpointer =
       XCreatePixmapCursor(xw.dpy, blankpm, blankpm, &xmousefg, &xmousebg, 0, 0);
