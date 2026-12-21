@@ -1045,30 +1045,35 @@ static void getmousecolors(XColor *fg, XColor *bg) {
   }
 }
 
+static unsigned int mouse_shape;
+static int mouse_shape_custom;
+
+static unsigned int active_mouse_shape(void) {
+  return mouse_shape_custom ? mouse_shape : mouseshape;
+}
+
 static Cursor createpointer(const char *theme, int size) {
   Cursor cursor = None;
   XColor fg, bg;
   XcursorImages *images;
+  unsigned int shape = active_mouse_shape();
 
   if (theme && size > 0 &&
-      (images = XcursorShapeLoadImages(mouseshape, theme, size))) {
+      (images = XcursorShapeLoadImages(shape, theme, size))) {
     cursor = XcursorImagesLoadCursor(xw.dpy, images);
     XcursorImagesDestroy(images);
   }
   if (!cursor) {
-    cursor = XCreateFontCursor(xw.dpy, mouseshape);
+    cursor = XCreateFontCursor(xw.dpy, shape);
     getmousecolors(&fg, &bg);
     XRecolorCursor(xw.dpy, cursor, &fg, &bg);
   }
   return cursor;
 }
 
-static void reloadcursors(void) {
-  Cursor cursor;
+static void refreshcursor(void) {
+  Cursor cursor = createpointer(cursortheme, cursorsize);
 
-  if (!cursorsdirty)
-    return;
-  cursor = createpointer(cursortheme, cursorsize);
   if (!cursor)
     return;
   if (xw.pointerisvisible)
@@ -1076,7 +1081,65 @@ static void reloadcursors(void) {
   if (xw.vpointer)
     XFreeCursor(xw.dpy, xw.vpointer);
   xw.vpointer = cursor;
+}
+
+static void reloadcursors(void) {
+  if (!cursorsdirty)
+    return;
+  refreshcursor();
   cursorsdirty = 0;
+}
+
+void xsetmousecursor(const char *name) {
+  static const struct {
+    const char *name;
+    unsigned int shape;
+  } shapes[] = {
+      {"xterm", XC_xterm},
+      {"left_ptr", XC_left_ptr},
+      {"text", XC_xterm},
+      {"ibeam", XC_xterm},
+      {"hand1", XC_hand1},
+      {"hand2", XC_hand2},
+      {"pointing_hand", XC_hand2},
+      {"pointer", XC_hand2},
+      {"crosshair", XC_crosshair},
+      {"fleur", XC_fleur},
+      {"move", XC_fleur},
+      {"X_cursor", XC_X_cursor},
+      {"sb_h_double_arrow", XC_sb_h_double_arrow},
+      {"sb_v_double_arrow", XC_sb_v_double_arrow},
+      {"watch", XC_watch},
+      {"wait", XC_watch},
+      {"question_arrow", XC_question_arrow},
+      {"left_side", XC_left_side},
+      {"right_side", XC_right_side},
+      {"top_side", XC_top_side},
+      {"bottom_side", XC_bottom_side},
+      {"top_left_corner", XC_top_left_corner},
+      {"top_right_corner", XC_top_right_corner},
+      {"bottom_left_corner", XC_bottom_left_corner},
+      {"bottom_right_corner", XC_bottom_right_corner},
+  };
+  size_t i;
+
+  if (!name || !*name || !strcmp(name, "default")) {
+    if (!mouse_shape_custom)
+      return;
+    mouse_shape_custom = 0;
+    mouse_shape = 0;
+  } else {
+    for (i = 0; i < LEN(shapes); i++) {
+      if (!strcmp(name, shapes[i].name)) {
+        mouse_shape_custom = 1;
+        mouse_shape = shapes[i].shape;
+        break;
+      }
+    }
+    if (i == LEN(shapes))
+      return;
+  }
+  refreshcursor();
 }
 
 static void reloadtheme(void) {
@@ -2297,6 +2360,69 @@ void xsettitle(char *p) {
   XSetWMName(xw.dpy, xw.win, &prop);
   XSetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname);
   XFree(prop.value);
+}
+
+const char *xdefaulttitle(void) { return opt_title ? opt_title : "st"; }
+
+int xgetwinpos(int *x, int *y) {
+  Window child;
+  return XTranslateCoordinates(xw.dpy, xw.win, DefaultRootWindow(xw.dpy), 0, 0,
+                               x, y, &child);
+}
+
+void xgetwinpixels(int *tw, int *th, int *cw, int *ch) {
+  if (tw)
+    *tw = win.tw;
+  if (th)
+    *th = win.th;
+  if (cw)
+    *cw = win.cw;
+  if (ch)
+    *ch = win.ch;
+}
+
+void xgetdisplaysize(int *w, int *h) {
+  int scr = DefaultScreen(xw.dpy);
+  *w = DisplayWidth(xw.dpy, scr);
+  *h = DisplayHeight(xw.dpy, scr);
+}
+
+static int defaultcolorindex(int which) {
+  switch (which) {
+  case 10:
+  case 110:
+    return (int)defaultfg;
+  case 11:
+  case 111:
+    return (int)defaultbg;
+  case 12:
+  case 112:
+    return (int)defaultcs;
+  default:
+    return -1;
+  }
+}
+
+int xgetdefaultcolor(int which, unsigned short *r, unsigned short *g,
+                     unsigned short *b) {
+  int idx = defaultcolorindex(which);
+  if (idx < 0)
+    return 1;
+  return xgetcolor(idx, r, g, b);
+}
+
+int xsetdefaultcolor(int which, const char *name) {
+  int idx = defaultcolorindex(which);
+
+  if (idx < 0 || xsetcolorname(idx, name))
+    return 1;
+  if (idx == (int)defaultbg) {
+    XSetWindowBackground(xw.dpy, xw.win, dc.col[defaultbg].pixel);
+    XSetWindowBorder(xw.dpy, xw.win, dc.col[defaultbg].pixel);
+    XSetForeground(xw.dpy, dc.gc, dc.col[defaultbg].pixel);
+  }
+  redraw();
+  return 0;
 }
 
 int xstartdraw(void) { return IS_SET(MODE_VISIBLE); }

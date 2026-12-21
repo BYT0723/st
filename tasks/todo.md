@@ -1,36 +1,38 @@
-# Tasks: Terminal Protocol Completeness
+# Tasks: Extended Terminal Protocols
 
 Plan: `tasks/plan.md`
-Spec: `spec/SPEC-terminal-protocols.md`
 
-## Phase 1: Synchronized output
-- [x] Task 1: Mode 2026
-  - Acceptance: 2026 defers drawing without blocking input, resets immediately, flushes within 200 ms if left set, reported by DECRQM.
-  - Verify: `make clean && make`, `./tests/sync-output-check.sh`, existing tests.
-  - Files: `st.c`, `st.h`, `x.c`, `tests/sync-output-check.sh`.
+## Phase 1: Query protocols
+- [x] Task 1: XTVERSION and XTWINOPS queries
+  - [x] Extend tests/terminal-queries-check.sh with XTVERSION and XTWINOPS cases
+  - [x] Implement XTVERSION reply and `>` guard for `q`
+  - [x] Implement XTWINOPS 11/13/14/15/16/18/19/20/21 and title stack 22/23
+  - [x] Cache titles on OSC 0/1/2/k/reset; honor RIS/RIS title reset
+  - [x] Verify build, focused tests, and no stderr on ignored ops
+- [x] Task 2: DECRQSS and XTGETTCAP table extensions
+  - [x] Extend tests/terminal-queries-check.sh for new settings/capabilities
+  - [x] Add DECRQSS s, t, `$|`, `"q` replies
+  - [x] Add XTGETTCAP name/Su/Smulx/Setulc/kmous/kbs/smcup/rmcup/smkx/rmkx
+  - [x] Verify build and exact framing
 
-## Phase 2: OSC 8
-- [x] Task 2: OSC 8 hyperlinks
-  - Acceptance: parse/open/close/params/semicolon/BEL/ST; bounded links; survive wrap/history/clear; Ctrl+LeftClick and Vi Enter open only http/https.
-  - Verify: build, `./tests/osc8-link-check.sh`, `./tests/vi-mode-check.sh`, existing tests.
-  - Files: `st.h`, `st.c`, `x.c`, `tests/osc8-link-check.sh`.
+## Checkpoint: Queries
+- [x] Build passes, query tests pass, worktree clean except intended changes
 
-## Phase 3: Mouse modes
-- [x] Task 3: Modes 1007 and 1016
-  - Acceptance: 1007 alt-screen wheel sends DECCKM-aware Up/Down only without active tracking; 1016 SGR pixel reports independent of 1006; DECRQM reports both.
-  - Verify: build, `./tests/mouse-modes-check.sh`, existing tests.
-  - Files: `st.c`, `x.c`, `tests/mouse-modes-check.sh`.
-
-## Phase 4: Queries
-- [x] Task 4: DECRQM and DA2
-  - Acceptance: ANSI/private DECRQM accurate including 0 unknown; DA2 `CSI > c`/`> 0 c` returns `vtid2`; DA1 unchanged.
-  - Verify: build, focused cases in `./tests/terminal-queries-check.sh`.
-  - Files: `st.c`, `st.h`, `config.h`, `tests/terminal-queries-check.sh`.
-- [x] Task 5: DECRQSS and XTGETTCAP
-  - Acceptance: DECRQSS answers SGR/scroll region/cursor style, invalid otherwise; XTGETTCAP static table replies per name with hex values, empty booleans, failures correct.
-  - Verify: build, `./tests/terminal-queries-check.sh`, existing tests.
-  - Files: `st.c`, `tests/terminal-queries-check.sh`.
+## Phase 2: OSC colors, shell/desktop state, pointer shapes
+- [x] Task 3: OSC 10/11/12 colors
+  - [x] Add tests/extended-osc-check.sh with color query/set/reset/pixel/theme checks
+  - [x] Implement OSC 10/11/12 set/query/reset and background updates
+  - [x] Verify color tests and existing color tests
+- [x] Task 4: OSC 7/133/9;4 state parsers
+  - [x] Extend extended-osc-check.sh with valid/invalid/silent/reset cases
+  - [x] Implement bounded state, validation, and RIS reset
+  - [x] Verify no stderr/output and terminal still works
+- [x] Task 5: OSC 22 pointer shapes
+  - [x] Extend extended-osc-check.sh with XFixes cursor image cases
+  - [x] Implement name mapping, reset, hidden/visible updates, theme reload, RIS
+  - [x] Verify cursor + theme tests
 
 ## Checkpoint: Complete
-- [x] Full build and all test scripts pass.
-- [x] Tasks updated, diff reviewed, atomic local commits, clean worktree.
+- [x] `make clean && make` clean
+- [x] Full suite (13 existing + new) passes in one run
+- [x] Tasks updated, diff reviewed, atomic commits, clean worktree

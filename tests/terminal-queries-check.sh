@@ -86,6 +86,21 @@ try:
     query('da2', b'\x1b[>c')
     query('da2_0', b'\x1b[>0c')
     query('da2_1', b'\x1b[>1c')
+    query('xtversion', b'\x1b[>q')
+    query('xtversion_0', b'\x1b[>0q')
+    query('xtversion_1', b'\x1b[>1q')
+    query('xtwinops_11', b'\x1b[11t')
+    query('xtwinops_13', b'\x1b[13t')
+    query('xtwinops_14', b'\x1b[14t')
+    query('xtwinops_15', b'\x1b[15t')
+    query('xtwinops_16', b'\x1b[16t')
+    query('xtwinops_18', b'\x1b[18t')
+    query('xtwinops_19', b'\x1b[19t')
+    query('xtwinops_20', b'\x1b[20t')
+    query('xtwinops_21', b'\x1b[21t')
+    send(b'\x1b[8;30;100t')
+    send(b'\x1b[77t')
+    query('xtwinops_18_after_ignored', b'\x1b[18t')
 
     for m in (2026, 1007, 1016, 2031, 47, 1047, 1049):
         query('priv_default_%d' % m, b'\x1b[?%d$p' % m)
@@ -153,11 +168,20 @@ try:
     query('decqss_unknown', b'\x1bP$q"p\x1b\\')
     query('decqss_empty', b'\x1bP$q\x1b\\')
     query('decqss_extra', b'\x1bP$qmm\x1b\\')
+    query('decqss_s', b'\x1bP$qs\x1b\\')
+    query('decqss_t', b'\x1bP$qt\x1b\\')
+    query('decqss_cpp', b'\x1bP$q$|\x1b\\')
+    query('decqss_deca', b'\x1bP$q"q\x1b\\')
 
     for name, h in (('tn', '544E'), ('co', '436F'), ('colors', '636f6c6f7273'),
-                    ('rgb', '524742'), ('tc', '5463'), ('cols', '636F6C73'),
-                    ('lines', '6C696E6573'), ('ms', '4D73'), ('se', '5365'),
-                    ('ss', '5373')):
+                    ('name', '6E616D65'), ('rgb', '524742'), ('tc', '5463'),
+                    ('cols', '636F6C73'), ('lines', '6C696E6573'),
+                    ('ms', '4D73'), ('se', '5365'), ('ss', '5373'),
+                    ('su', '5375'), ('smulx', '536D756C78'),
+                    ('setulc', '536574756C63'), ('kmous', '6B6D6F7573'),
+                    ('kbs', '6B6273'), ('smcup', '736D637570'),
+                    ('rmcup', '726D637570'), ('smkx', '736D6B78'),
+                    ('rmkx', '726D6B78')):
         query('xtgettcap_' + name, b'\x1bP+q' + h.encode() + b'\x1b\\')
     query('xtgettcap_unknown', b'\x1bP+q666f6f\x1b\\')
     query('xtgettcap_multi', b'\x1bP+q544E;436F;524742;666F6F\x1b\\')
@@ -166,6 +190,34 @@ try:
     query('xtgettcap_empty', b'\x1bP+q\x1b\\')
     query('xtgettcap_trailing', b'\x1bP+q544E;\x1b\\')
 
+    send(b'\x1b]0;Battle Title\x07')
+    query('title_20_set', b'\x1b[20t')
+    query('title_21_set', b'\x1b[21t')
+    send(b'\x1b[22;0t')
+    send(b'\x1b]2;Second Window\x07')
+    send(b'\x1b]1;Second Icon\x07')
+    query('title_20_pushed', b'\x1b[20t')
+    query('title_21_pushed', b'\x1b[21t')
+    send(b'\x1b[23;0t')
+    query('title_20_pop', b'\x1b[20t')
+    query('title_21_pop', b'\x1b[21t')
+    send(b'\x1b[22;1t')
+    send(b'\x1b]1;Icon Only\x07')
+    send(b'\x1b[23;1t')
+    query('title_20_iconpop', b'\x1b[20t')
+    query('title_21_iconpop', b'\x1b[21t')
+    send(b'\x1b[22;2t')
+    send(b'\x1b]2;Win Only\x07')
+    send(b'\x1b[23;2t')
+    query('title_20_winpop', b'\x1b[20t')
+    query('title_21_winpop', b'\x1b[21t')
+    send(b'\x1bc')
+    query('title_20_ris', b'\x1b[20t')
+    query('title_21_ris', b'\x1b[21t')
+    send(b'\x1b[23;0t')
+    query('title_21_ris_pop', b'\x1b[21t')
+    query('xtwinops_18_after_ris', b'\x1b[18t')
+
     with open(out, 'w') as f:
         for name, data in results:
             f.write('%s %s\n' % (name, data.hex()))
@@ -173,7 +225,7 @@ finally:
     termios.tcsetattr(0, termios.TCSADRAIN, old)
 PY
 
-"$BIN" -g 60x12 -e python3 "$WORK/probe.py" "$WORK/replies" >"$WORK/st.log" 2>&1 &
+"$BIN" -T st -g 60x12 -e python3 "$WORK/probe.py" "$WORK/replies" >"$WORK/st.log" 2>&1 &
 STPID=$!
 
 i=0
@@ -219,6 +271,46 @@ expect('da1_0', b'\x1b[?6c')
 expect('da2', b'\x1b[>1;10;0c')
 expect('da2_0', b'\x1b[>1;10;0c')
 expect('da2_1', b'')
+expect('xtversion', b'\x1bP>|st(0.8.4)\x1b\\')
+expect('xtversion_0', b'\x1bP>|st(0.8.4)\x1b\\')
+expect('xtversion_1', b'')
+expect('xtwinops_11', b'\x1b[1t')
+expect('xtwinops_13', b'\x1b[3;0;0t')
+expect('xtwinops_15', b'\x1b[5;480;640t')
+expect('xtwinops_18', b'\x1b[8;12;60t')
+expect('xtwinops_19', b'\x1b[9;12;60t')
+expect('xtwinops_20', b'\x1b]Lst\x1b\\')
+expect('xtwinops_21', b'\x1b]lst\x1b\\')
+expect('xtwinops_18_after_ignored', b'\x1b[8;12;60t')
+expect('title_20_set', b'\x1b]LBattle Title\x1b\\')
+expect('title_21_set', b'\x1b]lBattle Title\x1b\\')
+expect('title_20_pushed', b'\x1b]LSecond Icon\x1b\\')
+expect('title_21_pushed', b'\x1b]lSecond Window\x1b\\')
+expect('title_20_pop', b'\x1b]LBattle Title\x1b\\')
+expect('title_21_pop', b'\x1b]lBattle Title\x1b\\')
+expect('title_20_iconpop', b'\x1b]LBattle Title\x1b\\')
+expect('title_21_iconpop', b'\x1b]lBattle Title\x1b\\')
+expect('title_20_winpop', b'\x1b]LBattle Title\x1b\\')
+expect('title_21_winpop', b'\x1b]lBattle Title\x1b\\')
+expect('title_20_ris', b'\x1b]Lst\x1b\\')
+expect('title_21_ris', b'\x1b]lst\x1b\\')
+expect('title_21_ris_pop', b'\x1b]lst\x1b\\')
+expect('xtwinops_18_after_ris', b'\x1b[8;12;60t')
+
+import re
+
+
+def parse_geom(name, code):
+    m = re.match(rb'\x1b\[%d;(\d+);(\d+)t$' % code, got.get(name, b''))
+    if not m:
+        errors.append('%s: malformed geometry reply %r' % (name, got.get(name)))
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+cell = parse_geom('xtwinops_16', 6)
+if cell:
+    expect('xtwinops_14', b'\x1b[4;%d;%dt' % (12 * cell[0], 60 * cell[1]))
 
 for m in (2026, 1007, 1016, 2031, 47, 1047, 1049):
     expect_priv('priv_default_%d' % m, m, 2)
@@ -255,6 +347,10 @@ expect('decqss_cursor_set', b'\x1bP1$r4 q\x1b\\')
 expect('decqss_cursor_reset', b'\x1bP1$r2 q\x1b\\')
 for name in ('decqss_unknown', 'decqss_empty', 'decqss_extra'):
     expect(name, b'\x1bP0$r\x1b\\')
+expect('decqss_s', b'\x1bP1$r1;60s\x1b\\')
+expect('decqss_t', b'\x1bP1$r12t\x1b\\')
+expect('decqss_cpp', b'\x1bP1$r60$|\x1b\\')
+expect('decqss_deca', b'\x1bP1$r0"q\x1b\\')
 
 
 def hx(data):
@@ -274,6 +370,16 @@ def xt_fail(name):
 
 
 expect('xtgettcap_tn', xt_ok('TN', b'st'))
+expect('xtgettcap_name', xt_ok('name', b'st'))
+expect('xtgettcap_su', xt_bool('Su'))
+expect('xtgettcap_smulx', xt_ok('Smulx', b'\x1b[4:%p1%dm'))
+expect('xtgettcap_setulc', xt_ok('Setulc', b'\x1b[58:2::%p1%d:%p2%d:%p3%dm'))
+expect('xtgettcap_kmous', xt_ok('kmous', b'\x1b[M'))
+expect('xtgettcap_kbs', xt_ok('kbs', b'\x7f'))
+expect('xtgettcap_smcup', xt_ok('smcup', b'\x1b[?1049h'))
+expect('xtgettcap_rmcup', xt_ok('rmcup', b'\x1b[?1049l'))
+expect('xtgettcap_smkx', xt_ok('smkx', b'\x1b[?1h\x1b='))
+expect('xtgettcap_rmkx', xt_ok('rmkx', b'\x1b[?1l\x1b>'))
 expect('xtgettcap_co', xt_ok('Co', b'256'))
 expect('xtgettcap_colors', xt_ok('colors', b'256'))
 expect('xtgettcap_rgb', xt_bool('RGB'))

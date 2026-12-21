@@ -175,6 +175,13 @@ static void ttywriteraw(const char *, size_t);
 
 static void csidump(void);
 static void csihandle(void);
+static void xtwinops(const int *, int);
+static void title_reset(void);
+static void osc_state_reset(void);
+static void title_push(int);
+static void title_pop(int);
+static void setwin_title(char *);
+static void seticon_title(char *);
 static void readcolonargs(char **, int, int[][CAR_PER_ARG]);
 static void csiparse(void);
 static void csireset(void);
@@ -245,8 +252,15 @@ static ssize_t xwrite(int, const char *, size_t);
 /* Globals */
 static Term term;
 #define LINK_MAX 1024
+#define TITLE_MAX 512
+#define TITLE_STACK_MAX 10
 static char *links[LINK_MAX];
 static int linkcount;
+static char win_title[TITLE_MAX], icon_title[TITLE_MAX];
+static char win_title_stack[TITLE_STACK_MAX][TITLE_MAX];
+static int win_title_sp;
+static char icon_title_stack[TITLE_STACK_MAX][TITLE_MAX];
+static int icon_title_sp;
 static Selection sel;
 static CSIEscape csiescseq;
 static STREscape strescseq;
@@ -1068,6 +1082,8 @@ void treset(void) {
   uint i;
 
   linkreset();
+  title_reset();
+  osc_state_reset();
   term.c = (TCursor){{.mode = ATTR_NULL, .fg = defaultfg, .bg = defaultbg},
                      .x = 0,
                      .y = 0,
@@ -1776,7 +1792,8 @@ void csihandle(void) {
   char buf[40];
   int len;
 
-  if (csiescseq.prefix == '>' && csiescseq.mode[0] != 'c')
+  if (csiescseq.prefix == '>' && csiescseq.mode[0] != 'c' &&
+      csiescseq.mode[0] != 'q')
     return;
 
   switch (csiescseq.mode[0]) {
@@ -1825,6 +1842,18 @@ void csihandle(void) {
     } else if (csiescseq.arg[0] == 0) {
       ttywrite(vtiden, strlen(vtiden), 0);
     }
+    break;
+  case 'q': /* XTVERSION -- Report xterm version */
+    if (csiescseq.prefix != '>')
+      goto unknown;
+    if (csiescseq.arg[0] == 0) {
+      static const char ver[] = "\033P>|st(" VERSION ")\033\\";
+      ttywrite(ver, sizeof(ver) - 1, 0);
+    }
+    break;
+  case 't': /* XTWINOPS -- Window Operations */
+    if (!csiescseq.priv)
+      xtwinops(csiescseq.arg, csiescseq.narg);
     break;
   case 'b': /* REP -- if last char is printable print it <n> more times */
     DEFAULT(csiescseq.arg[0], 1);
@@ -2150,6 +2179,17 @@ static void decqss(const char *s, size_t len) {
   } else if (len == 1 && s[0] == 'r') {
     n = snprintf(buf, sizeof(buf), "%d;%dr", term.top + 1, term.bot + 1);
     decqsssend(1, buf, (size_t)n);
+  } else if (len == 1 && s[0] == 's') {
+    n = snprintf(buf, sizeof(buf), "1;%ds", term.col);
+    decqsssend(1, buf, (size_t)n);
+  } else if (len == 1 && s[0] == 't') {
+    n = snprintf(buf, sizeof(buf), "%dt", term.row);
+    decqsssend(1, buf, (size_t)n);
+  } else if (len == 2 && s[0] == '$' && s[1] == '|') {
+    n = snprintf(buf, sizeof(buf), "%d$|", term.col);
+    decqsssend(1, buf, (size_t)n);
+  } else if (len == 2 && s[0] == '"' && s[1] == 'q') {
+    decqsssend(1, "0\"q", 3);
   } else if (len == 2 && s[0] == ' ' && s[1] == 'q') {
     n = snprintf(buf, sizeof(buf), "%d q", xgetcursor());
     decqsssend(1, buf, (size_t)n);
@@ -2217,12 +2257,29 @@ static void xtgettcap(const char *s, size_t len) {
     hexdecode(s + start, nlen, name, sizeof(name));
     start = i + 1;
     value = NULL;
-    if (!strcmp(name, "TN"))
+    if (!strcmp(name, "TN") || !strcmp(name, "name"))
       value = termname ? termname : "st";
     else if (!strcmp(name, "Co") || !strcmp(name, "colors"))
       value = "256";
-    else if (!strcmp(name, "RGB") || !strcmp(name, "Tc"))
+    else if (!strcmp(name, "RGB") || !strcmp(name, "Tc") ||
+             !strcmp(name, "Su"))
       value = "";
+    else if (!strcmp(name, "Smulx"))
+      value = "\033[4:%p1%dm";
+    else if (!strcmp(name, "Setulc"))
+      value = "\033[58:2::%p1%d:%p2%d:%p3%dm";
+    else if (!strcmp(name, "kmous"))
+      value = "\033[M";
+    else if (!strcmp(name, "kbs"))
+      value = "\177";
+    else if (!strcmp(name, "smcup"))
+      value = "\033[?1049h";
+    else if (!strcmp(name, "rmcup"))
+      value = "\033[?1049l";
+    else if (!strcmp(name, "smkx"))
+      value = "\033[?1h\033=";
+    else if (!strcmp(name, "rmkx"))
+      value = "\033[?1l\033>";
     else if (!strcmp(name, "cols")) {
       snprintf(num, sizeof(num), "%d", term.col);
       value = num;
@@ -2244,6 +2301,234 @@ static void dcsstring(const char *s, size_t len) {
     decqss(s + 2, len - 2);
   else if (len >= 2 && s[0] == '+' && s[1] == 'q')
     xtgettcap(s + 2, len - 2);
+}
+
+static void titlecopy(char *dst, const char *src) {
+  size_t n = strlen(src);
+  if (n >= TITLE_MAX)
+    n = TITLE_MAX - 1;
+  memcpy(dst, src, n);
+  dst[n] = '\0';
+}
+
+static void title_reset(void) {
+  const char *d = xdefaulttitle();
+  titlecopy(win_title, d);
+  titlecopy(icon_title, d);
+  win_title_sp = 0;
+  icon_title_sp = 0;
+}
+
+static void setwin_title(char *s) {
+  titlecopy(win_title, s);
+  xsettitle(s);
+}
+
+static void seticon_title(char *s) {
+  titlecopy(icon_title, s);
+  xseticontitle(s);
+}
+
+static void title_push(int which) {
+  if (which == 0 || which == 1) {
+    if (icon_title_sp >= TITLE_STACK_MAX)
+      return;
+  }
+  if (which == 0 || which == 2) {
+    if (win_title_sp >= TITLE_STACK_MAX)
+      return;
+  }
+  if (which == 0 || which == 1)
+    titlecopy(icon_title_stack[icon_title_sp++], icon_title);
+  if (which == 0 || which == 2)
+    titlecopy(win_title_stack[win_title_sp++], win_title);
+}
+
+static void title_pop(int which) {
+  if (which == 0 || which == 1) {
+    if (icon_title_sp <= 0)
+      return;
+  }
+  if (which == 0 || which == 2) {
+    if (win_title_sp <= 0)
+      return;
+  }
+  if (which == 0 || which == 1)
+    seticon_title(icon_title_stack[--icon_title_sp]);
+  if (which == 0 || which == 2)
+    setwin_title(win_title_stack[--win_title_sp]);
+}
+
+static void xtwinops(const int *args, int narg) {
+  char buf[TITLE_MAX + 16];
+  int op, n = 0, x = 0, y = 0, tw = 0, th = 0, cw = 0, ch = 0, w = 0, h = 0;
+
+  op = narg > 0 ? args[0] : 0;
+  switch (op) {
+  case 11:
+    ttywrite("\033[1t", 4, 0);
+    break;
+  case 13:
+    if (xgetwinpos(&x, &y)) {
+      n = snprintf(buf, sizeof(buf), "\033[3;%d;%dt", x, y);
+      ttywrite(buf, (size_t)n, 0);
+    }
+    break;
+  case 14:
+    xgetwinpixels(&tw, &th, &cw, &ch);
+    n = snprintf(buf, sizeof(buf), "\033[4;%d;%dt", th, tw);
+    ttywrite(buf, (size_t)n, 0);
+    break;
+  case 15:
+    xgetdisplaysize(&w, &h);
+    n = snprintf(buf, sizeof(buf), "\033[5;%d;%dt", h, w);
+    ttywrite(buf, (size_t)n, 0);
+    break;
+  case 16:
+    xgetwinpixels(&tw, &th, &cw, &ch);
+    n = snprintf(buf, sizeof(buf), "\033[6;%d;%dt", ch, cw);
+    ttywrite(buf, (size_t)n, 0);
+    break;
+  case 18:
+    n = snprintf(buf, sizeof(buf), "\033[8;%d;%dt", term.row, term.col);
+    ttywrite(buf, (size_t)n, 0);
+    break;
+  case 19:
+    n = snprintf(buf, sizeof(buf), "\033[9;%d;%dt", term.row, term.col);
+    ttywrite(buf, (size_t)n, 0);
+    break;
+  case 20:
+    n = snprintf(buf, sizeof(buf), "\033]L%s\033\\", icon_title);
+    ttywrite(buf, (size_t)n, 0);
+    break;
+  case 21:
+    n = snprintf(buf, sizeof(buf), "\033]l%s\033\\", win_title);
+    ttywrite(buf, (size_t)n, 0);
+    break;
+  case 22:
+  case 23: {
+    int which = narg > 1 ? args[1] : 0;
+    if (which < 0 || which > 2)
+      break;
+    if (op == 22)
+      title_push(which);
+    else
+      title_pop(which);
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+#define OSC_STATE_MAX 512
+static char osc_cwd[OSC_STATE_MAX];
+static char osc_prompt_mark;
+static int osc_prompt_exit;
+static int osc_prompt_exit_set;
+static int osc_progress_state;
+static int osc_progress_percent;
+
+static void osc_state_reset(void) {
+  osc_cwd[0] = '\0';
+  osc_prompt_mark = 0;
+  osc_prompt_exit = 0;
+  osc_prompt_exit_set = 0;
+  osc_progress_state = 0;
+  osc_progress_percent = -1;
+}
+
+static int parse_osc_uint(const char *s, int *out) {
+  unsigned long v = 0;
+
+  if (!s || !*s)
+    return 0;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9')
+      return 0;
+    if (v <= 1000000UL)
+      v = v * 10 + (unsigned long)(*s - '0');
+    if (v > 1000000UL)
+      v = 1000000UL;
+  }
+  *out = (int)v;
+  return 1;
+}
+
+static int parse_osc_int(const char *s, int *out) {
+  int neg = 0, v;
+
+  if (!s || !*s)
+    return 0;
+  if (*s == '-') {
+    neg = 1;
+    s++;
+  }
+  if (!parse_osc_uint(s, &v))
+    return 0;
+  *out = neg ? -v : v;
+  return 1;
+}
+
+static int valid_file_uri(const char *s) {
+  const char *p;
+
+  if (strncmp(s, "file://", 7) != 0)
+    return 0;
+  p = s + 7;
+  while (*p && *p != '/') {
+    if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f)
+      return 0;
+    p++;
+  }
+  if (*p != '/')
+    return 0;
+  for (; *p; p++)
+    if ((unsigned char)*p <= 0x1f || (unsigned char)*p == 0x7f)
+      return 0;
+  return 1;
+}
+
+static void osc_handle_state(int par, char **args, int narg) {
+  int st, pct;
+
+  if (par == 7) {
+    if (narg > 1 && strlen(args[1]) < sizeof(osc_cwd) &&
+        valid_file_uri(args[1]))
+      strcpy(osc_cwd, args[1]);
+    return;
+  }
+  if (par == 133) {
+    if (narg < 2 || !args[1][0] || args[1][1])
+      return;
+    if (args[1][0] != 'A' && args[1][0] != 'B' && args[1][0] != 'C' &&
+        args[1][0] != 'D')
+      return;
+    osc_prompt_mark = args[1][0];
+    osc_prompt_exit_set = 0;
+    if (args[1][0] == 'D' && narg > 2 && args[2][0] &&
+        parse_osc_int(args[2], &st)) {
+      osc_prompt_exit = st;
+      osc_prompt_exit_set = 1;
+    }
+    return;
+  }
+  if (par != 9 || narg < 3 || strcmp(args[1], "4") != 0)
+    return;
+  if (!parse_osc_uint(args[2], &st) || st < 0 || st > 4)
+    return;
+  pct = -1;
+  if (st == 1) {
+    if (narg < 4 || !parse_osc_uint(args[3], &pct))
+      return;
+  } else if (st == 2 || st == 4) {
+    if (narg > 3 && args[3][0] && !parse_osc_uint(args[3], &pct))
+      return;
+  }
+  if (pct > 100)
+    pct = 100;
+  osc_progress_state = st;
+  osc_progress_percent = pct;
 }
 
 void strhandle(void) {
@@ -2269,29 +2554,50 @@ void strhandle(void) {
     switch (par) {
     case 0:
       if (narg > 1) {
-        xsettitle(strescseq.args[1]);
-        xseticontitle(strescseq.args[1]);
+        setwin_title(strescseq.args[1]);
+        seticon_title(strescseq.args[1]);
       }
       return;
     case 1:
       if (narg > 1)
-        xseticontitle(strescseq.args[1]);
+        seticon_title(strescseq.args[1]);
       return;
     case 2:
       if (narg > 1)
-        xsettitle(strescseq.args[1]);
+        setwin_title(strescseq.args[1]);
       return;
-    case 10: /* foreground query */
-    case 11: /* background query */
-      if (narg > 1 && !strcmp(strescseq.args[1], "?")) {
-        unsigned short r, g, b;
-        char reply[64];
-        if (!xgetcolor(par == 10 ? defaultfg : defaultbg, &r, &g, &b)) {
-          snprintf(reply, sizeof(reply), "\033]%d;rgb:%04x/%04x/%04x\a",
-                   par, r, g, b);
-          ttywrite(reply, strlen(reply), 0);
+    case 7:
+    case 9:
+    case 133:
+      osc_handle_state(par, strescseq.args, narg);
+      return;
+    case 10: /* foreground */
+    case 11: /* background */
+    case 12: /* cursor color */
+      if (narg > 1) {
+        if (!strcmp(strescseq.args[1], "?")) {
+          unsigned short r, g, b;
+          char reply[64];
+          if (!xgetdefaultcolor(par, &r, &g, &b)) {
+            snprintf(reply, sizeof(reply), "\033]%d;rgb:%04x/%04x/%04x\a",
+                     par, r, g, b);
+            ttywrite(reply, strlen(reply), 0);
+          }
+        } else {
+          xsetdefaultcolor(par, strescseq.args[1]);
         }
       }
+      return;
+    case 22:
+      if (narg > 1)
+        xsetmousecursor(strescseq.args[1]);
+      else
+        xsetmousecursor("default");
+      return;
+    case 110: /* reset foreground */
+    case 111: /* reset background */
+    case 112: /* reset cursor color */
+      xsetdefaultcolor(par, NULL);
       return;
     case 52:
       if (narg > 2 && allowwindowops) {
@@ -2327,7 +2633,8 @@ void strhandle(void) {
     }
     break;
   case 'k': /* old title set compatibility */
-    xsettitle(strescseq.args[0]);
+    if (narg > 0)
+      setwin_title(strescseq.args[0]);
     return;
   case 'P': /* DCS -- Device Control String */
   case '_': /* APC -- Application Program Command */
@@ -2659,6 +2966,7 @@ int eschandle(uchar ascii) {
     treset();
     resettitle();
     xloadcols();
+    xsetmousecursor("default");
     break;
   case '=': /* DECPAM -- Application keypad */
     xsetmode(1, MODE_APPKEYPAD);
@@ -2937,7 +3245,11 @@ void tresize(int col, int row) {
   term.c = c;
 }
 
-void resettitle(void) { xsettitle(NULL); }
+void resettitle(void) {
+  title_reset();
+  xsettitle(NULL);
+  xseticontitle(NULL);
+}
 
 void drawregion(int x1, int y1, int x2, int y2) {
   int y;
