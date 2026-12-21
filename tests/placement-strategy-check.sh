@@ -176,7 +176,7 @@ VB=$(( (CH - 1) / 2 ))
 }
 
 OLD_GAP=$(python3 "$WORK/probe.py" pixel 1 1)
-[ "$OLD_GAP" = "1a1b26" ] || {
+[ "$OLD_GAP" = "171822" ] || {
   echo "FAIL: unexpected initial gap colour #$OLD_GAP"
   exit 1
 }
@@ -188,12 +188,12 @@ kill -0 "$STPID" 2>/dev/null || {
 }
 
 CELL=$(python3 "$WORK/probe.py" pixel "$((HB + 1))" "$((VB + 1))")
-[ "$CELL" = "e1e2e7" ] || {
+[ "$CELL" = "cacbcf" ] || {
   echo "FAIL: theme reload did not update cell background (#$CELL)"
   exit 1
 }
 GAP=$(python3 "$WORK/probe.py" pixel 1 1)
-[ "$GAP" = "e1e2e7" ] || {
+[ "$GAP" = "cacbcf" ] || {
   echo "FAIL: center placement gap was not cleared (#$GAP)"
   exit 1
 }

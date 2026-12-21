@@ -1138,7 +1138,11 @@ int xsixel_dcs(const char *s, size_t len, int col, int row, int screen) {
   if (!pix)
     return 0;
   sixel_palette_reset(pal);
-  bg = 0xFF000000U | (uint32_t)(dc.col[defaultbg].pixel & 0xFFFFFF);
+  /* defaultbg.pixel is premultiplied for X11 ARGB compositing. */
+  bg = 0xFF000000U |
+       ((uint32_t)(dc.col[defaultbg].color.red >> 8) << 16) |
+       ((uint32_t)(dc.col[defaultbg].color.green >> 8) << 8) |
+       (uint32_t)(dc.col[defaultbg].color.blue >> 8);
   sixel_decode(data, dlen, w, h, p2 == 1, bg, pix, pal);
   im = &sixel_images[screen][slot];
   im->used = 1;
@@ -1399,8 +1403,19 @@ void xloadcols(void) {
   if (opt_alpha)
     alpha = strtof(opt_alpha, NULL);
   dc.col[defaultbg].color.alpha = (unsigned short)(0xffff * alpha);
-  dc.col[defaultbg].pixel &= 0x00FFFFFF;
-  dc.col[defaultbg].pixel |= (unsigned long)(unsigned char)(0xff * alpha) << 24;
+  {
+    unsigned long rgb = dc.col[defaultbg].pixel & 0x00FFFFFF;
+    unsigned char a = (unsigned char)(0xff * alpha);
+    unsigned char r = (rgb >> 16) & 0xff;
+    unsigned char g = (rgb >> 8) & 0xff;
+    unsigned char b = rgb & 0xff;
+    unsigned char pr = (unsigned char)((unsigned int)r * a / 255);
+    unsigned char pg = (unsigned char)((unsigned int)g * a / 255);
+    unsigned char pb = (unsigned char)((unsigned int)b * a / 255);
+    dc.col[defaultbg].pixel = ((unsigned long)a << 24) |
+                              ((unsigned long)pr << 16) |
+                              ((unsigned long)pg << 8) | pb;
+  }
   loaded = 1;
 }
 
@@ -1608,8 +1623,25 @@ static void reloadtheme(void) {
 /*
  * Absolute coordinates.
  */
+static Color xpremulcolor(const Color *c) {
+  Color out = *c;
+
+  if (out.color.alpha < 0xffff) {
+    out.color.red = (unsigned short)((uint32_t)out.color.red *
+                                     out.color.alpha / 0xffff);
+    out.color.green = (unsigned short)((uint32_t)out.color.green *
+                                       out.color.alpha / 0xffff);
+    out.color.blue = (unsigned short)((uint32_t)out.color.blue *
+                                      out.color.alpha / 0xffff);
+  }
+  return out;
+}
+
 void xclear(int x1, int y1, int x2, int y2) {
-  XftDrawRect(xw.draw, &dc.col[IS_SET(MODE_REVERSE) ? defaultfg : defaultbg],
+  const Color *c = &dc.col[IS_SET(MODE_REVERSE) ? defaultfg : defaultbg];
+  Color premul = xpremulcolor(c);
+
+  XftDrawRect(xw.draw, c->color.alpha < 0xffff ? &premul : c,
               x1, y1, x2 - x1, y2 - y1);
 }
 
@@ -2236,7 +2268,7 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
   int charlen = len * ((base.mode & ATTR_WIDE) ? 2 : 1);
   int winx = win.hborderpx + x * win.cw, winy = win.vborderpx + y * win.ch,
       width = charlen * win.cw;
-  Color *fg, *bg, *temp, revfg, revbg, truefg, truebg;
+  Color *fg, *bg, *temp, revfg, revbg, truefg, truebg, prebg;
   XRenderColor colfg, colbg;
   XRectangle r;
 
@@ -2261,12 +2293,29 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
   }
 
   if (IS_TRUECOL(base.bg)) {
-    colbg.alpha = 0xffff;
+    int match = TRUERED(base.bg) == dc.col[defaultbg].color.red &&
+                TRUEGREEN(base.bg) == dc.col[defaultbg].color.green &&
+                TRUEBLUE(base.bg) == dc.col[defaultbg].color.blue;
+    colbg.alpha = (match && !IS_SET(MODE_REVERSE))
+                      ? (unsigned short)(0xffff * alpha)
+                      : 0xffff;
     colbg.green = TRUEGREEN(base.bg);
     colbg.red = TRUERED(base.bg);
     colbg.blue = TRUEBLUE(base.bg);
     XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg, &truebg);
     bg = &truebg;
+  } else if (alpha < 1.0 && base.bg != defaultbg) {
+    if (!IS_SET(MODE_REVERSE) &&
+        dc.col[base.bg].color.red == dc.col[defaultbg].color.red &&
+        dc.col[base.bg].color.green == dc.col[defaultbg].color.green &&
+        dc.col[base.bg].color.blue == dc.col[defaultbg].color.blue) {
+      colbg = dc.col[base.bg].color;
+      colbg.alpha = (unsigned short)(0xffff * alpha);
+      XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg, &truebg);
+      bg = &truebg;
+    } else {
+      bg = &dc.col[base.bg];
+    }
   } else {
     bg = &dc.col[base.bg];
   }
@@ -2319,6 +2368,13 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
 
   if (base.mode & ATTR_INVISIBLE)
     fg = bg;
+
+  if (bg->color.alpha < 0xffff) {
+    prebg = xpremulcolor(bg);
+    if (fg == bg)
+      fg = &prebg;
+    bg = &prebg;
+  }
 
   if (dmode & DRAW_BG) {
     /* Intelligent cleaning up of the borders. */

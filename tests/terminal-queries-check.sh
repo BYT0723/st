@@ -81,6 +81,7 @@ old = termios.tcgetattr(0)
 try:
     tty.setraw(0)
     results.append(('term_env', os.environ.get('TERM', '').encode()))
+    results.append(('colorterm_env', os.environ.get('COLORTERM', '').encode()))
 
     query('da1', b'\x1b[c')
     query('da1_0', b'\x1b[0c')
@@ -371,6 +372,7 @@ def xt_fail(name):
 
 
 expect('term_env', b'st-256color')
+expect('colorterm_env', b'truecolor')
 expect('xtgettcap_tn', xt_ok('TN', b'st-256color'))
 expect('xtgettcap_name', xt_ok('name', b'st-256color'))
 expect('xtgettcap_su', xt_bool('Su'))

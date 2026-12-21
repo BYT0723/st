@@ -188,7 +188,7 @@ fi
 
 OLD_COLORS=$(window_colors)
 expect_colors startup "$OLD_COLORS" \
-  1a1b26 15161e 414868 f7768e ff899d a9b1d6 c0caf5
+  171822 15161e 414868 f7768e ff899d a9b1d6 c0caf5
 
 # ---- live update ----
 xrdb -merge "$WORK/new.xrdb"
@@ -198,8 +198,8 @@ kill -0 "$STPID" 2>/dev/null || {
 }
 NEW_COLORS=$(window_colors)
 expect_colors reload "$NEW_COLORS" \
-  e1e2e7 b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
-for c in 1a1b26 15161e 414868 f7768e ff899d a9b1d6 c0caf5; do
+  cacbcf b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
+for c in 171822 15161e 414868 f7768e ff899d a9b1d6 c0caf5; do
   case " $NEW_COLORS " in
     *" $c "*) echo "FAIL: old palette colour #$c still present"; exit 1 ;;
   esac
@@ -224,7 +224,7 @@ sed 's/^palette\.color6: .*/palette.color6: not-a-colour/' "$WORK/new.xrdb" \
 xrdb -load "$WORK/bad.xrdb"
 sleep 0.4
 expect_colors malformed "$(window_colors)" \
-  e1e2e7 b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
+  cacbcf b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
 if [ "$CURSOR_TEST" = 1 ]; then
   [ "$("$WORK/cursorprobe")" = "$CUR_NEW" ] || {
     echo "FAIL: malformed xrdb changed cursor"; exit 1
@@ -234,7 +234,7 @@ fi
 xrdb -remove
 sleep 0.4
 expect_colors missing "$(window_colors)" \
-  e1e2e7 b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
+  cacbcf b4b5b9 a1a6c5 f52a65 ff4774 6172b0 3760bf
 if [ "$CURSOR_TEST" = 1 ]; then
   [ "$("$WORK/cursorprobe")" = "$CUR_NEW" ] || {
     echo "FAIL: missing RESOURCE_MANAGER changed cursor"; exit 1

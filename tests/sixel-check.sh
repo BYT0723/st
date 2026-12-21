@@ -289,7 +289,9 @@ CH=$((H / 24))
   echo "FAIL: unexpected cell size ${CW}x${CH}"; exit 1
 }
 expect_pixel 1 1 ff0000 "basic sixel"
-expect_pixel 5 1 1a1b26 "basic sixel width"
+# 171822 is default background #1a1b26 premultiplied by alpha 0.9;
+# opaque sixel pixels keep the unpremultiplied #1a1b26.
+expect_pixel 5 1 171822 "basic sixel width"
 ROWS=$(( (6 + CH - 1) / CH ))
 EXPECT_DSR=$(printf '\033[%d;1R' "$((1 + ROWS))")
 grep -qF "$EXPECT_DSR" "$WORK/basic.dsr" || {
@@ -333,10 +335,10 @@ wait_ready alt_again
 expect_pixel 1 1 00ff00 "alt screen image restored"
 release alt_again.done
 wait_ready ris
-expect_pixel 1 1 1a1b26 "RIS clears main image"
+expect_pixel 1 1 171822 "RIS clears main image"
 release ris.done
 wait_ready alt_after_ris
-expect_pixel 1 1 1a1b26 "RIS clears alt image"
+expect_pixel 1 1 171822 "RIS clears alt image"
 release alt_after_ris.done
 wait_ready main_after_ris
 release main_after_ris.done
@@ -351,7 +353,7 @@ sleep 0.25
 expect_pixel 1 1 ff0000 "image survives expose/redraw"
 release expose_remap.done
 wait_ready ed2_clear
-expect_pixel 1 1 1a1b26 "ED2 clears active image"
+expect_pixel 1 1 171822 "ED2 clears active image"
 release ed2_clear.done
 echo "PASS: redraw and ED2 clear"
 
@@ -359,7 +361,7 @@ wait_ready scroll_draw
 expect_pixel 1 1 ff0000 "image before scroll"
 release scroll_draw.done
 wait_ready scroll_now
-expect_pixel 1 1 1a1b26 "scroll clears active image"
+expect_pixel 1 1 171822 "scroll clears active image"
 release scroll_now.done
 echo "PASS: scroll clears images"
 
@@ -367,7 +369,7 @@ wait_ready scroll_partial_draw
 expect_pixel 1 1 ff0000 "image before partial scroll"
 release scroll_partial_draw.done
 wait_ready scroll_partial_now
-expect_pixel 1 1 1a1b26 "partial scroll clears image outside region"
+expect_pixel 1 1 171822 "partial scroll clears image outside region"
 release scroll_partial_now.done
 echo "PASS: partial scroll clears images"
 
@@ -377,7 +379,7 @@ release resize_draw.done
 wait_ready resize_now
 python3 "$WORK/probe.py" resize 24 24
 sleep 0.35
-expect_pixel 1 1 1a1b26 "resize clears images"
+expect_pixel 1 1 171822 "resize clears images"
 release resize_now.done
 echo "PASS: resize clears images"
 
