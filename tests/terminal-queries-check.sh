@@ -269,9 +269,9 @@ def expect_ansi(name, m, pm):
     expect(name, b'\x1b[%d;%d$y' % (m, pm))
 
 
-expect('da1', b'\x1b[?4;6c')
-expect('da1_0', b'\x1b[?4;6c')
-expect('decid', b'\x1b[?4;6c')
+expect('da1', b'\x1b[?6;4c')
+expect('da1_0', b'\x1b[?6;4c')
+expect('decid', b'\x1b[?6;4c')
 expect('da2', b'\x1b[>1;10;0c')
 expect('da2_0', b'\x1b[>1;10;0c')
 expect('da2_1', b'')

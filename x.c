@@ -801,6 +801,7 @@ typedef struct {
 } SixelImage;
 
 static SixelImage sixel_images[2][SIXEL_MAX_IMAGES];
+static int sixel_count;
 static const unsigned char sixel_default_palette[16][3] = {
     {0, 0, 0},     {0, 0, 100},   {100, 0, 0},   {0, 100, 0},
     {100, 0, 100}, {0, 100, 100}, {100, 100, 0}, {100, 100, 100},
@@ -1122,6 +1123,7 @@ static void sixel_free_image(SixelImage *im) {
   }
   free(im->pix);
   memset(im, 0, sizeof(*im));
+  sixel_count--;
 }
 
 int xsixel_dcs(const char *s, size_t len, int col, Line line, int screen) {
@@ -1160,6 +1162,7 @@ int xsixel_dcs(const char *s, size_t len, int col, Line line, int screen) {
   sixel_decode(data, dlen, w, h, p2 == 1, bg, pix, pal);
   im = &sixel_images[screen][slot];
   im->used = 1;
+  sixel_count++;
   im->w = w;
   im->h = h;
   im->col = col;
@@ -1246,6 +1249,36 @@ int xsixel_clear_line(Line line) {
         sixel_free_image(im);
         n++;
       }
+    }
+  }
+  return n;
+}
+
+int xsixel_clear_range(Line *lines, int nlines, int row, int x1, int x2) {
+  int s, i, n = 0;
+
+  if (sixel_count == 0 || win.cw <= 0 || win.ch <= 0 || row < 0 ||
+      row >= nlines)
+    return 0;
+  for (s = 0; s < 2; s++) {
+    for (i = 0; i < SIXEL_MAX_IMAGES; i++) {
+      SixelImage *im = &sixel_images[s][i];
+      int r0, rows, cols;
+      if (!im->used)
+        continue;
+      for (r0 = 0; r0 < nlines; r0++)
+        if (lines[r0] == im->line)
+          break;
+      if (r0 == nlines)
+        continue;
+      rows = (im->h + win.ch - 1) / win.ch;
+      if (row < r0 || row >= r0 + rows)
+        continue;
+      cols = (im->w + win.cw - 1) / win.cw;
+      if (x2 < im->col || x1 >= im->col + cols)
+        continue;
+      sixel_free_image(im);
+      n++;
     }
   }
   return n;

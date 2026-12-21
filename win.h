@@ -40,6 +40,7 @@ void xgetwinpixels(int *, int *, int *, int *);
 void xsixel_draw(int, Line *, int);
 int xsixel_clear(int);
 int xsixel_clear_line(Line);
+int xsixel_clear_range(Line *, int, int, int, int);
 void xsixel_clear_all(void);
 int xsixel_dcs(const char *, size_t, int, Line, int);
 void xgetdisplaysize(int *, int *);

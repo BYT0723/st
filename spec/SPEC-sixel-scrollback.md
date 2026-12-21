@@ -49,7 +49,7 @@ XRender renderer without changing the text grid model or adding dependencies.
 ### 2. DA1 sixel advertisement
 
 - Advertise sixel attribute 4 in the primary device attributes response:
-  `CSI ? 4 ; 6 c` instead of `CSI ? 6 c`.
+  `CSI ? 6 ; 4 c` instead of `CSI ? 6 c`.
 - Apply this to DA1 (`CSI c` / `CSI 0 c`), DECID (`ESC Z`), and C1 DA1 where
   the existing `vtiden` response is used. Secondary DA (`CSI > c`) is
   unchanged.
@@ -59,7 +59,7 @@ XRender renderer without changing the text grid model or adding dependencies.
 - `make clean && make` succeeds with no new warnings/dependencies.
 - Full `tests/*.sh` suite passes (all existing tests plus updated sixel and
   terminal-query tests).
-- `tests/terminal-queries-check.sh` expects `CSI ? 4 ; 6 c` for DA1/DECID and
+- `tests/terminal-queries-check.sh` expects `CSI ? 6 ; 4 c` for DA1/DECID and
   still verifies unchanged DA2 behavior.
 - `tests/sixel-check.sh` verifies:
   - An image anchored to a line moves with visible scrolling and remains
@@ -94,7 +94,7 @@ XRender renderer without changing the text grid model or adding dependencies.
 
 ## Assumptions
 
-1. DA1/DECID response becomes `CSI ? 4 ; 6 c`, preserving existing attribute 6
+1. DA1/DECID response becomes `CSI ? 6 ; 4 c`, preserving existing attribute 6
    and adding sixel attribute 4.
 2. Image lifetime follows the existing line history ring: images stay with
    their anchor line and are dropped when that line is recycled or cleared; no

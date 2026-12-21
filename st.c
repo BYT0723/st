@@ -1415,6 +1415,7 @@ void tmoveto(int x, int y) {
 }
 
 void tsetchar(Rune u, const Glyph *attr, int x, int y) {
+  int x1 = x, x2 = x;
   static const char *vt100_0[62] = {
       /* 0x41 - 0x7e */
       "↑", "↓", "→", "←", "█", "▚", "☃",      /* A - G */
@@ -1439,11 +1440,15 @@ void tsetchar(Rune u, const Glyph *attr, int x, int y) {
       term.line[y][x + 1].u = ' ';
       term.line[y][x + 1].mode &= ~ATTR_WDUMMY;
       term.line[y][x + 1].link = 0;
+      x2 = x + 1;
     }
   } else if (term.line[y][x].mode & ATTR_WDUMMY) {
-    term.line[y][x - 1].u = ' ';
-    term.line[y][x - 1].mode &= ~ATTR_WIDE;
-    term.line[y][x - 1].link = 0;
+    if (x > 0) {
+      term.line[y][x - 1].u = ' ';
+      term.line[y][x - 1].mode &= ~ATTR_WIDE;
+      term.line[y][x - 1].link = 0;
+      x1 = x - 1;
+    }
   }
 
   term.dirty[y] = 1;
@@ -1453,6 +1458,9 @@ void tsetchar(Rune u, const Glyph *attr, int x, int y) {
 
   if (isboxdraw(u))
     term.line[y][x].mode |= ATTR_BOXDRAW;
+
+  if (xsixel_clear_range(term.line, term.row, y, x1, x2))
+    tfulldirt();
 }
 
 void tclearregion(int x1, int y1, int x2, int y2) {
@@ -3130,6 +3138,9 @@ check_control_code:
       gp[1].u = '\0';
       gp[1].mode = ATTR_WDUMMY;
       gp[1].link = term.link;
+      if (xsixel_clear_range(term.line, term.row, term.c.y, term.c.x + 1,
+                             term.c.x + 1))
+        tfulldirt();
     }
   }
   if (term.c.x + width < term.col) {

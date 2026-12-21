@@ -79,11 +79,13 @@ ESC P [P1 ; P2 ; P3] q <sixel-data> ST
   - Store each image anchored to its cursor `Line` pointer and column; draw it at the
     visible viewport row found through the existing `TLINE(y)` mapping, including
     scrollback (`term.scr > 0`).
+  - Writing text over cells covered by an image clears the overlapping image; wide
+    characters clear both covered cells.
   - Full and partial scrolls move images with their lines; images on lines outside a
     partial scroll region stay put; images on erased/recycled lines are freed. Images
     remain visible while their line is in the history ring and are dropped when that
     line is recycled.
-  - DA1, DECID and C1 DA1 advertise sixel attribute 4 using `CSI ? 4 ; 6 c`.
+  - DA1, DECID and C1 DA1 advertise sixel attribute 4 using `CSI ? 6 ; 4 c`.
 - No new runtime configuration, dependencies, or changes to text grid/selection/scrollback
   layout. Existing rendering/alpha/theme behavior stays intact.
 
