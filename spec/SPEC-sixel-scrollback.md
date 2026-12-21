@@ -53,6 +53,8 @@ XRender renderer without changing the text grid model or adding dependencies.
 - Apply this to DA1 (`CSI c` / `CSI 0 c`), DECID (`ESC Z`), and C1 DA1 where
   the existing `vtiden` response is used. Secondary DA (`CSI > c`) is
   unchanged.
+- Advertise the tmux terminfo extension `Sxl` in `st.info` so tmux enables
+  native sixel passthrough instead of rendering its text placeholder.
 
 ## Success Criteria
 
@@ -61,6 +63,8 @@ XRender renderer without changing the text grid model or adding dependencies.
   terminal-query tests).
 - `tests/terminal-queries-check.sh` expects `CSI ? 6 ; 4 c` for DA1/DECID and
   still verifies unchanged DA2 behavior.
+- `tests/terminfo-sixel-check.sh` compiles `st.info` and verifies
+  `st-256color` contains `Sxl`.
 - `tests/sixel-check.sh` verifies:
   - An image anchored to a line moves with visible scrolling and remains
     visible when scrolled back into view.
