@@ -8,7 +8,7 @@ Primary user flow: press `Ctrl+Shift+Space` to enter Vi mode, move through scrol
 Success means the core Alacritty Vi mode flow works in this st fork without changing normal terminal input when Vi mode is inactive, and without regressing the existing five test scripts.
 
 ## Assumptions
-1. The feature targets the normal screen and existing scrollback (`term.hist`, `HISTSIZE=2000`); alternate-screen scrollback is not searched.
+1. The feature targets the normal screen and existing scrollback (`term.hist`, `HISTSIZE=10000`); alternate-screen scrollback is not searched.
 2. `Ctrl+Shift+Space` uses the existing `TERMMOD` (`ControlMask | ShiftMask`) definition in `config.h`.
 3. Search uses Alacritty-style smartcase (case-insensitive unless the pattern contains an uppercase character) and POSIX ERE via libc `<regex.h>`; invalid expressions produce no matches rather than crashing.
 4. Vi mode is a terminal-local overlay state; it does not alter PTY data or shell input until the mode is exited.
