@@ -66,6 +66,7 @@ typedef uint_least32_t Rune;
 typedef struct {
   Rune u;        /* character code */
   ushort mode;   /* attribute flags */
+  ushort link;   /* hyperlink id */
   uint32_t fg;   /* foreground  */
   uint32_t bg;   /* background  */
   int ustyle;    /* underline style */
@@ -108,6 +109,12 @@ void ttyhangup(void);
 int ttynew(const char *, char *, const char *, char **);
 size_t ttyread(void);
 void ttyresize(int, int);
+int tsyncout(void);
+int taltscroll(void);
+int tmousepixel(void);
+int taltactive(void);
+const char *tgetlink(int, int);
+void openurl(const char *);
 void ttywrite(const char *, size_t, int);
 void ttynotifycolorscheme(int);
 
@@ -145,6 +152,7 @@ extern char *utmp;
 extern char *scroll;
 extern char *stty_args;
 extern char *vtiden;
+extern char *vtid2;
 extern wchar_t *worddelimiters;
 extern int allowaltscreen;
 extern int allowwindowops;

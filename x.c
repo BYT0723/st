@@ -384,10 +384,17 @@ void mousesel(XEvent *e, int done) {
 }
 
 void mousereport(XEvent *e) {
-  int len, x = evcol(e), y = evrow(e), button = e->xbutton.button,
-           state = e->xbutton.state;
+  int len, pixel = tmousepixel(), sgr = IS_SET(MODE_MOUSESGR) || pixel;
+  int x = pixel ? e->xbutton.x - win.hborderpx : evcol(e);
+  int y = pixel ? e->xbutton.y - win.vborderpx : evrow(e);
+  int button = e->xbutton.button, state = e->xbutton.state;
   char buf[40];
   static int ox, oy;
+
+  if (pixel) {
+    LIMIT(x, 0, win.tw - 1);
+    LIMIT(y, 0, win.th - 1);
+  }
 
   /* from urxvt */
   if (e->xbutton.type == MotionNotify) {
@@ -403,7 +410,7 @@ void mousereport(XEvent *e) {
     ox = x;
     oy = y;
   } else {
-    if (!IS_SET(MODE_MOUSESGR) && e->xbutton.type == ButtonRelease) {
+    if (!sgr && e->xbutton.type == ButtonRelease) {
       button = 3;
     } else {
       button -= Button1;
@@ -431,7 +438,7 @@ void mousereport(XEvent *e) {
               ((state & ControlMask) ? 16 : 0);
   }
 
-  if (IS_SET(MODE_MOUSESGR)) {
+  if (sgr) {
     len = snprintf(buf, sizeof(buf), "\033[<%d;%d;%d%c", button, x + 1, y + 1,
                    e->xbutton.type == ButtonRelease ? 'm' : 'M');
   } else if (x < 223 && y < 223) {
@@ -480,8 +487,29 @@ void bpress(XEvent *e) {
     return;
   }
 
+  if ((e->xbutton.button == Button4 || e->xbutton.button == Button5) &&
+      taltscroll() && taltactive() && !IS_SET(MODE_MOUSE) &&
+      match(0, e->xbutton.state & ~buttonmask(e->xbutton.button))) {
+    int app = IS_SET(MODE_APPCURSOR);
+    const char *seq = e->xbutton.button == Button4
+                          ? (app ? "\033OA" : "\033[A")
+                          : (app ? "\033OB" : "\033[B");
+    ttywrite(seq, 3, 0);
+    return;
+  }
+
   if (mouseaction(e, 0))
     return;
+
+  if (e->xbutton.button == Button1 && (e->xbutton.state & ControlMask) &&
+      !(e->xbutton.state & (ShiftMask | Mod1Mask | Mod4Mask)) &&
+      !IS_SET(MODE_MOUSE)) {
+    const char *url = tgetlink(evcol(e), evrow(e));
+    if (url) {
+      openurl(url);
+      return;
+    }
+  }
 
   if (e->xbutton.button == Button1) {
     /*
@@ -2357,12 +2385,16 @@ void xsetmode(int set, unsigned int flags) {
     redraw();
 }
 
+int xgetmode(unsigned int flags) { return (win.mode & flags) != 0; }
+
 int xsetcursor(int cursor) {
   if (!BETWEEN(cursor, 0, 7)) /* 7: st extension */
     return 1;
   win.cursor = cursor;
   return 0;
 }
+
+int xgetcursor(void) { return win.cursor; }
 
 void xseturgency(int add) {
   XWMHints *h = XGetWMHints(xw.dpy, xw.win);
@@ -2528,8 +2560,9 @@ void run(void) {
   int w = win.w, h = win.h;
   fd_set rfd;
   int xfd = XConnectionNumber(xw.dpy), ttyfd, xev, drawing;
-  struct timespec seltv, *tv, now, lastblink, trigger;
+  struct timespec seltv, *tv, now, lastblink, trigger, syncuntil;
   double timeout;
+  int syncing, syncarmed = 0, wassyncing = 0, flush = 0;
 
   /* Waiting for window mapping */
   do {
@@ -2582,6 +2615,11 @@ void run(void) {
         (handler[ev.type])(&ev);
     }
 
+    syncing = tsyncout();
+    if (wassyncing && !syncing)
+      flush = 1;
+    wassyncing = syncing;
+
     /*
      * To reduce flicker and tearing, when new content or event
      * triggers drawing, we first wait a bit to ensure we got
@@ -2599,12 +2637,33 @@ void run(void) {
         drawing = 1;
       }
       timeout = (maxlatency - TIMEDIFF(now, trigger)) / maxlatency * minlatency;
-      if (timeout > 0)
+      if (timeout > 0 && !flush)
         continue; /* we have time, try to find idle */
     }
 
     /* idle detected or maxlatency exhausted -> draw */
     timeout = -1;
+
+    /* Mode 2026: defer drawing until reset or a bounded timeout. */
+    if (syncing) {
+      if (!syncarmed) {
+        clock_gettime(CLOCK_MONOTONIC, &syncuntil);
+        syncuntil.tv_nsec += 200000000L;
+        if (syncuntil.tv_nsec >= 1000000000L) {
+          syncuntil.tv_sec++;
+          syncuntil.tv_nsec -= 1000000000L;
+        }
+        syncarmed = 1;
+      }
+      timeout = TIMEDIFF(syncuntil, now);
+      if (timeout > 0)
+        continue;
+      syncarmed = 0;
+    } else {
+      syncarmed = 0;
+    }
+    flush = 0;
+
     if (blinktimeout && tattrset(ATTR_BLINK)) {
       timeout = blinktimeout - TIMEDIFF(now, lastblink);
       if (timeout <= 0) {

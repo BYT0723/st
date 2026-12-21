@@ -1,52 +1,36 @@
-# Tasks: Alacritty-style Vi Mode
+# Tasks: Terminal Protocol Completeness
 
 Plan: `tasks/plan.md`
-Spec: `spec/SPEC-vi-mode.md`
+Spec: `spec/SPEC-terminal-protocols.md`
 
-## Phase 1: Foundation
-- [x] Task 1: Vi state, toggle, cursor rendering, basic motions
-  - Acceptance: `Ctrl+Shift+Space` toggles Vi mode; cursor starts at terminal cursor; `h/j/k/l`, arrows, `0/$/^`, `Home/End`, `H/M/L`, `g/G` move and clamp; `i` and `Ctrl+C` exit Vi.
-  - Verify: `make clean && make`, all existing tests, `./tests/vi-mode-check.sh` basic cases.
-  - Files: `st.c`, `st.h`, `x.c`, `config.h`, `tests/vi-mode-check.sh`.
-- [x] Task 2: Scrollback motions
-  - Acceptance: `Ctrl+U/D`, `Ctrl+B/F`, `Ctrl+Y/E`, `z` scroll viewport and keep Vi cursor visible.
-  - Verify: focused vi-mode tests and existing tests.
-  - Files: `st.c`, `tests/vi-mode-check.sh`.
+## Phase 1: Synchronized output
+- [x] Task 1: Mode 2026
+  - Acceptance: 2026 defers drawing without blocking input, resets immediately, flushes within 200 ms if left set, reported by DECRQM.
+  - Verify: `make clean && make`, `./tests/sync-output-check.sh`, existing tests.
+  - Files: `st.c`, `st.h`, `x.c`, `tests/sync-output-check.sh`.
 
-## Checkpoint: Foundation
-- [x] Build passes.
-- [x] All existing tests pass.
-- [x] Toggle, basic motions, scrollback scrolling verified.
+## Phase 2: OSC 8
+- [x] Task 2: OSC 8 hyperlinks
+  - Acceptance: parse/open/close/params/semicolon/BEL/ST; bounded links; survive wrap/history/clear; Ctrl+LeftClick and Vi Enter open only http/https.
+  - Verify: build, `./tests/osc8-link-check.sh`, `./tests/vi-mode-check.sh`, existing tests.
+  - Files: `st.h`, `st.c`, `x.c`, `tests/osc8-link-check.sh`.
 
-## Phase 2: Search and Operations
-- [x] Task 3: POSIX ERE search engine and prompt
-  - Acceptance: `/ ?` incremental search, smartcase, invalid regex safe, prompt editing/history, `n/N` wrap, visible/active highlights, `Ctrl+Shift+F/B` outside Vi.
-  - Verify: focused vi-mode tests and existing tests.
-  - Files: `st.c`, `st.h`, `x.c`, `config.h`, `tests/vi-mode-check.sh`.
-- [x] Task 4: Inline, semantic, bracket, paragraph operations
-  - Acceptance: `f/F/t/T/;/,`, `*`/`#`, `%`, `{`/`}` behave as specified.
-  - Verify: focused vi-mode tests and existing tests.
-  - Files: `st.c`, `tests/vi-mode-check.sh`.
+## Phase 3: Mouse modes
+- [x] Task 3: Modes 1007 and 1016
+  - Acceptance: 1007 alt-screen wheel sends DECCKM-aware Up/Down only without active tracking; 1016 SGR pixel reports independent of 1006; DECRQM reports both.
+  - Verify: build, `./tests/mouse-modes-check.sh`, existing tests.
+  - Files: `st.c`, `x.c`, `tests/mouse-modes-check.sh`.
 
-## Checkpoint: Search and Motions
-- [x] Search prompt, highlights, repeat search pass.
-- [x] Inline/semantic/bracket/paragraph operations pass.
-- [x] Existing tests pass.
-
-## Phase 3: Selection, URL, Final
-- [x] Task 5: Visual selection and yank
-  - Acceptance: `v`, `V`, `Ctrl+V`, `Alt+V`; `y` copy+clear; `Y` copy to EOL; `Esc` clears selection without exiting Vi.
-  - Verify: clipboard assertions and existing tests.
-  - Files: `st.c`, `x.c`, `tests/vi-mode-check.sh`.
-- [x] Task 6: Open URL under Vi cursor
-  - Acceptance: `Enter` opens HTTP(S) URL asynchronously via `xdg-open`; no-op otherwise.
-  - Verify: fake `xdg-open` test and existing tests.
-  - Files: `st.c`, `tests/vi-mode-check.sh`.
-- [x] Task 7: Full regression and documentation
-  - Acceptance: all tests pass, spec/tasks updated, no artifacts committed.
-  - Verify: `make clean && make` and all `./tests/*.sh`.
-  - Files: `spec/SPEC-vi-mode.md`, `tasks/plan.md`, `tasks/todo.md`.
+## Phase 4: Queries
+- [x] Task 4: DECRQM and DA2
+  - Acceptance: ANSI/private DECRQM accurate including 0 unknown; DA2 `CSI > c`/`> 0 c` returns `vtid2`; DA1 unchanged.
+  - Verify: build, focused cases in `./tests/terminal-queries-check.sh`.
+  - Files: `st.c`, `st.h`, `config.h`, `tests/terminal-queries-check.sh`.
+- [x] Task 5: DECRQSS and XTGETTCAP
+  - Acceptance: DECRQSS answers SGR/scroll region/cursor style, invalid otherwise; XTGETTCAP static table replies per name with hex values, empty booleans, failures correct.
+  - Verify: build, `./tests/terminal-queries-check.sh`, existing tests.
+  - Files: `st.c`, `tests/terminal-queries-check.sh`.
 
 ## Checkpoint: Complete
-- [x] All spec success criteria verified.
-- [x] Working tree clean, atomic local commits, no push.
+- [x] Full build and all test scripts pass.
+- [x] Tasks updated, diff reviewed, atomic local commits, clean worktree.

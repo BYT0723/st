@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/types.h>
@@ -60,6 +61,9 @@ enum term_mode {
   MODE_PRINT = 1 << 5,
   MODE_UTF8 = 1 << 6,
   MODE_COLORSCHEME = 1 << 7,
+  MODE_SYNCOUT = 1 << 8,
+  MODE_ALTSCROLL = 1 << 9,
+  MODE_MOUSEPIXEL = 1 << 10,
 };
 
 enum cursor_movement { CURSOR_SAVE, CURSOR_LOAD };
@@ -137,6 +141,7 @@ typedef struct {
   int icharset;        /* selected charset for sequence */
   int *tabs;
   Rune lastc; /* last printed char outside of sequence, 0 if control */
+  ushort link; /* active OSC 8 hyperlink id */
 } Term;
 
 /* CSI Escape sequence structs */
@@ -145,6 +150,7 @@ typedef struct {
   char buf[ESC_BUF_SIZ]; /* raw string */
   size_t len;            /* raw string length */
   char priv;
+  char prefix;
   int arg[ESC_ARG_SIZ];
   int narg; /* nb of args */
   char mode[2];
@@ -229,11 +235,18 @@ static size_t utf8validate(Rune *, size_t);
 
 static char *base64dec(const char *);
 static char base64dec_getc(const char **);
+static int ishttpurl(const char *);
+static int linkfind(const char *);
+static void linkreset(void);
+static void tosc8(char *);
 
 static ssize_t xwrite(int, const char *, size_t);
 
 /* Globals */
 static Term term;
+#define LINK_MAX 1024
+static char *links[LINK_MAX];
+static int linkcount;
 static Selection sel;
 static CSIEscape csiescseq;
 static STREscape strescseq;
@@ -996,9 +1009,65 @@ void tcursor(int mode) {
   }
 }
 
+static int ishttpurl(const char *u) {
+  return !strncasecmp(u, "http://", 7) || !strncasecmp(u, "https://", 8);
+}
+
+static int linkfind(const char *uri) {
+  int i;
+  for (i = 0; i < linkcount; i++)
+    if (!strcmp(links[i], uri))
+      return i + 1;
+  if (linkcount >= LINK_MAX)
+    return 0;
+  links[linkcount] = xstrdup(uri);
+  return ++linkcount;
+}
+
+static void linkreset(void) {
+  int i, j;
+  for (i = 0; i < HISTSIZE; i++) {
+    if (!term.hist[i])
+      continue;
+    for (j = 0; j < term.col; j++)
+      term.hist[i][j].link = 0;
+  }
+  for (i = 0; i < linkcount; i++) {
+    free(links[i]);
+    links[i] = NULL;
+  }
+  linkcount = 0;
+  term.link = 0;
+}
+
+static void tosc8(char *s) {
+  char *sep = strchr(s, ';');
+  if (!sep) {
+    term.link = 0;
+    return;
+  }
+  *sep = '\0';
+  if (!*++sep || !ishttpurl(sep)) {
+    term.link = 0;
+    return;
+  }
+  term.link = linkfind(sep);
+}
+
+const char *tgetlink(int x, int y) {
+  int id;
+  if (x < 0 || x >= term.col || y < 0 || y >= term.row)
+    return NULL;
+  id = TLINE(y)[x].link;
+  if (id <= 0 || id > linkcount)
+    return NULL;
+  return links[id - 1];
+}
+
 void treset(void) {
   uint i;
 
+  linkreset();
   term.c = (TCursor){{.mode = ATTR_NULL, .fg = defaultfg, .bg = defaultbg},
                      .x = 0,
                      .y = 0,
@@ -1184,8 +1253,11 @@ void csiparse(void) {
   long int v;
 
   csiescseq.narg = 0;
-  if (*p == '?') {
-    csiescseq.priv = 1;
+  csiescseq.priv = 0;
+  csiescseq.prefix = 0;
+  if (*p == '?' || *p == '>') {
+    csiescseq.prefix = *p;
+    csiescseq.priv = (*p == '?');
     p++;
   }
 
@@ -1252,15 +1324,18 @@ void tsetchar(Rune u, const Glyph *attr, int x, int y) {
     if (x + 1 < term.col) {
       term.line[y][x + 1].u = ' ';
       term.line[y][x + 1].mode &= ~ATTR_WDUMMY;
+      term.line[y][x + 1].link = 0;
     }
   } else if (term.line[y][x].mode & ATTR_WDUMMY) {
     term.line[y][x - 1].u = ' ';
     term.line[y][x - 1].mode &= ~ATTR_WIDE;
+    term.line[y][x - 1].link = 0;
   }
 
   term.dirty[y] = 1;
   term.line[y][x] = *attr;
   term.line[y][x].u = u;
+  term.line[y][x].link = term.link;
 
   if (isboxdraw(u))
     term.line[y][x].mode |= ATTR_BOXDRAW;
@@ -1291,6 +1366,7 @@ void tclearregion(int x1, int y1, int x2, int y2) {
       gp->bg = term.c.attr.bg;
       gp->mode = 0;
       gp->u = ' ';
+      gp->link = 0;
     }
   }
 }
@@ -1494,6 +1570,53 @@ void tsetattr(const int *attr, int l) {
   }
 }
 
+int tsyncout(void) { return IS_SET(MODE_SYNCOUT); }
+
+int taltscroll(void) { return IS_SET(MODE_ALTSCROLL); }
+
+int tmousepixel(void) { return IS_SET(MODE_MOUSEPIXEL); }
+
+int taltactive(void) { return IS_SET(MODE_ALTSCREEN); }
+
+static int decrqm_mode(int priv, int mode) {
+  int set;
+
+  if (priv) {
+    switch (mode) {
+    case 1: set = xgetmode(MODE_APPCURSOR); break;
+    case 5: set = xgetmode(MODE_REVERSE); break;
+    case 6: set = (term.c.state & CURSOR_ORIGIN) != 0; break;
+    case 7: set = IS_SET(MODE_WRAP); break;
+    case 9: set = xgetmode(MODE_MOUSEX10); break;
+    case 25: set = !xgetmode(MODE_HIDE); break;
+    case 47:
+    case 1047:
+    case 1049: set = taltactive(); break;
+    case 1000: set = xgetmode(MODE_MOUSEBTN); break;
+    case 1002: set = xgetmode(MODE_MOUSEMOTION); break;
+    case 1003: set = xgetmode(MODE_MOUSEMANY); break;
+    case 1004: set = xgetmode(MODE_FOCUS); break;
+    case 1006: set = xgetmode(MODE_MOUSESGR); break;
+    case 1007: set = taltscroll(); break;
+    case 1016: set = tmousepixel(); break;
+    case 1034: set = xgetmode(MODE_8BIT); break;
+    case 2004: set = xgetmode(MODE_BRCKTPASTE); break;
+    case 2026: set = tsyncout(); break;
+    case 2031: set = IS_SET(MODE_COLORSCHEME); break;
+    default: return 0;
+    }
+  } else {
+    switch (mode) {
+    case 2: set = xgetmode(MODE_KBDLOCK); break;
+    case 4: set = IS_SET(MODE_INSERT); break;
+    case 12: set = !IS_SET(MODE_ECHO); break;
+    case 20: set = IS_SET(MODE_CRLF); break;
+    default: return 0;
+    }
+  }
+  return set ? 1 : 2;
+}
+
 void tsetscroll(int t, int b) {
   int temp;
 
@@ -1567,6 +1690,12 @@ void tsetmode(int priv, int set, const int *args, int narg) {
       case 1006: /* 1006: extended reporting mode */
         xsetmode(set, MODE_MOUSESGR);
         break;
+      case 1007: /* 1007: alternate screen scroll */
+        MODBIT(term.mode, set, MODE_ALTSCROLL);
+        break;
+      case 1016: /* 1016: SGR pixel coordinates */
+        MODBIT(term.mode, set, MODE_MOUSEPIXEL);
+        break;
       case 1034:
         xsetmode(set, MODE_8BIT);
         break;
@@ -1593,6 +1722,9 @@ void tsetmode(int priv, int set, const int *args, int narg) {
         break;
       case 2004: /* 2004: bracketed paste mode */
         xsetmode(set, MODE_BRCKTPASTE);
+        break;
+      case 2026: /* 2026: synchronized output */
+        MODBIT(term.mode, set, MODE_SYNCOUT);
         break;
       case 2031: /* 2031: color-scheme updates */
         if (set && !IS_SET(MODE_COLORSCHEME)) {
@@ -1644,6 +1776,9 @@ void csihandle(void) {
   char buf[40];
   int len;
 
+  if (csiescseq.prefix == '>' && csiescseq.mode[0] != 'c')
+    return;
+
   switch (csiescseq.mode[0]) {
   default:
   unknown:
@@ -1684,8 +1819,12 @@ void csihandle(void) {
     }
     break;
   case 'c': /* DA -- Device Attributes */
-    if (csiescseq.arg[0] == 0)
+    if (csiescseq.prefix == '>') {
+      if (csiescseq.arg[0] == 0)
+        ttywrite(vtid2, strlen(vtid2), 0);
+    } else if (csiescseq.arg[0] == 0) {
       ttywrite(vtiden, strlen(vtiden), 0);
+    }
     break;
   case 'b': /* REP -- if last char is printable print it <n> more times */
     DEFAULT(csiescseq.arg[0], 1);
@@ -1840,10 +1979,11 @@ void csihandle(void) {
     tcursor(CURSOR_LOAD);
     break;
   case '$':
-    if (csiescseq.priv && csiescseq.arg[0] == 2031 &&
-        csiescseq.mode[1] == 'p') {
-      len = snprintf(buf, sizeof(buf), "\033[?2031;%d$y",
-                     IS_SET(MODE_COLORSCHEME) ? 1 : 2);
+    if (csiescseq.mode[1] == 'p') {
+      int mode = csiescseq.narg > 0 ? csiescseq.arg[0] : 0;
+      len = snprintf(buf, sizeof(buf), "\033[%s%d;%d$y",
+                     csiescseq.priv ? "?" : "", mode,
+                     decrqm_mode(csiescseq.priv, mode));
       ttywrite(buf, len, 0);
     }
     break;
@@ -1884,11 +2024,243 @@ void csidump(void) {
 
 void csireset(void) { memset(&csiescseq, 0, sizeof(csiescseq)); }
 
+static int hexval(int c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  return -1;
+}
+
+static int hexdecode(const char *s, size_t len, char *out, size_t outsz) {
+  size_t i;
+
+  if (len == 0 || len % 2 || len / 2 >= outsz)
+    return -1;
+  for (i = 0; i < len / 2; i++) {
+    int hi = hexval((unsigned char)s[i * 2]);
+    int lo = hexval((unsigned char)s[i * 2 + 1]);
+    if (hi < 0 || lo < 0 || (hi == 0 && lo == 0))
+      return -1;
+    out[i] = (char)((hi << 4) | lo);
+  }
+  out[len / 2] = '\0';
+  return 0;
+}
+
+static void sgrparam(char *buf, size_t size, size_t *len, const char *fmt, ...) {
+  va_list ap;
+  int n;
+
+  if (*len < size - 1)
+    buf[(*len)++] = ';';
+  if (*len >= size)
+    return;
+  va_start(ap, fmt);
+  n = vsnprintf(buf + *len, size - *len, fmt, ap);
+  va_end(ap);
+  if (n > 0) {
+    *len += (size_t)n;
+    if (*len >= size)
+      *len = size - 1;
+  }
+}
+
+static void sgrcolor(char *buf, size_t size, size_t *len, uint32_t color,
+                     int bg) {
+  int base = bg ? 40 : 30;
+
+  if (color == (uint32_t)(bg ? defaultbg : defaultfg))
+    return;
+  if (IS_TRUECOL(color)) {
+    sgrparam(buf, size, len, "%d;2;%d;%d;%d", bg ? 48 : 38,
+             (int)((color >> 16) & 0xff), (int)((color >> 8) & 0xff),
+             (int)(color & 0xff));
+  } else if (color < 8) {
+    sgrparam(buf, size, len, "%d", base + (int)color);
+  } else if (color < 16) {
+    sgrparam(buf, size, len, "%d", base + 60 + (int)(color - 8));
+  } else {
+    sgrparam(buf, size, len, "%d;5;%u", bg ? 48 : 38, color);
+  }
+}
+
+static void sgrsave(char *buf, size_t size) {
+  Glyph *g = &term.c.attr;
+  size_t len = 0;
+
+  len = (size_t)snprintf(buf, size, "0");
+  if (g->mode & ATTR_BOLD)
+    sgrparam(buf, size, &len, "1");
+  if (g->mode & ATTR_FAINT)
+    sgrparam(buf, size, &len, "2");
+  if (g->mode & ATTR_ITALIC)
+    sgrparam(buf, size, &len, "3");
+  if (g->mode & ATTR_UNDERLINE) {
+    if (g->ustyle > 0)
+      sgrparam(buf, size, &len, "4:%d", g->ustyle);
+    else
+      sgrparam(buf, size, &len, "4");
+  }
+  if (g->mode & ATTR_BLINK)
+    sgrparam(buf, size, &len, "5");
+  if (g->mode & ATTR_REVERSE)
+    sgrparam(buf, size, &len, "7");
+  if (g->mode & ATTR_INVISIBLE)
+    sgrparam(buf, size, &len, "8");
+  if (g->mode & ATTR_STRUCK)
+    sgrparam(buf, size, &len, "9");
+  sgrcolor(buf, size, &len, g->fg, 0);
+  sgrcolor(buf, size, &len, g->bg, 1);
+  if ((g->mode & ATTR_UNDERLINE) && g->ucolor[0] >= 0) {
+    if (g->ucolor[1] < 0)
+      sgrparam(buf, size, &len, "58:5:%d", g->ucolor[0]);
+    else
+      sgrparam(buf, size, &len, "58:2::%d:%d:%d", g->ucolor[0], g->ucolor[1],
+               g->ucolor[2]);
+  }
+  if (len + 1 < size) {
+    buf[len++] = 'm';
+    buf[len] = '\0';
+  }
+}
+
+static void decqsssend(int ok, const char *data, size_t len) {
+  char out[ESC_BUF_SIZ + 16];
+
+  if (len > ESC_BUF_SIZ)
+    len = ESC_BUF_SIZ;
+  memcpy(out, ok ? "\033P1$r" : "\033P0$r", 5);
+  if (len > 0 && data)
+    memcpy(out + 5, data, len);
+  memcpy(out + 5 + len, "\033\\", 2);
+  ttywrite(out, 5 + len + 2, 0);
+}
+
+static void decqss(const char *s, size_t len) {
+  char buf[ESC_BUF_SIZ + 16];
+  char sgr[512];
+  int n;
+
+  if (len == 1 && s[0] == 'm') {
+    sgrsave(sgr, sizeof(sgr));
+    decqsssend(1, sgr, strlen(sgr));
+  } else if (len == 1 && s[0] == 'r') {
+    n = snprintf(buf, sizeof(buf), "%d;%dr", term.top + 1, term.bot + 1);
+    decqsssend(1, buf, (size_t)n);
+  } else if (len == 2 && s[0] == ' ' && s[1] == 'q') {
+    n = snprintf(buf, sizeof(buf), "%d q", xgetcursor());
+    decqsssend(1, buf, (size_t)n);
+  } else {
+    decqsssend(0, NULL, 0);
+  }
+}
+
+static void dcsinvalid(void) {
+  static const char msg[] = "\033P0+r\033\\";
+  ttywrite(msg, sizeof(msg) - 1, 0);
+}
+
+static int xtvalid(const char *s, size_t len) {
+  char name[ESC_BUF_SIZ];
+  size_t start = 0, i;
+
+  if (len == 0)
+    return 0;
+  for (i = 0; i <= len; i++) {
+    if (i == len || s[i] == ';') {
+      if (hexdecode(s + start, i - start, name, sizeof(name)) < 0)
+        return 0;
+      start = i + 1;
+    }
+  }
+  return 1;
+}
+
+static void xtreply(const char *name, const char *value) {
+  char out[1024];
+  const char *prefix = value ? "\033P1+r" : "\033P0+r";
+  size_t pos = 0, i;
+
+  memcpy(out, prefix, 5);
+  pos = 5;
+  for (i = 0; name[i]; i++)
+    pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "%02X",
+                            (unsigned char)name[i]);
+  if (value) {
+    out[pos++] = '=';
+    for (i = 0; value[i]; i++)
+      pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "%02X",
+                              (unsigned char)value[i]);
+  }
+  out[pos++] = '\033';
+  out[pos++] = '\\';
+  ttywrite(out, pos, 0);
+}
+
+static void xtgettcap(const char *s, size_t len) {
+  char name[ESC_BUF_SIZ];
+  char num[32];
+  const char *value;
+  size_t start = 0, i, nlen;
+
+  if (!xtvalid(s, len)) {
+    dcsinvalid();
+    return;
+  }
+  for (i = 0; i <= len; i++) {
+    if (i != len && s[i] != ';')
+      continue;
+    nlen = i - start;
+    hexdecode(s + start, nlen, name, sizeof(name));
+    start = i + 1;
+    value = NULL;
+    if (!strcmp(name, "TN"))
+      value = termname ? termname : "st";
+    else if (!strcmp(name, "Co") || !strcmp(name, "colors"))
+      value = "256";
+    else if (!strcmp(name, "RGB") || !strcmp(name, "Tc"))
+      value = "";
+    else if (!strcmp(name, "cols")) {
+      snprintf(num, sizeof(num), "%d", term.col);
+      value = num;
+    } else if (!strcmp(name, "lines")) {
+      snprintf(num, sizeof(num), "%d", term.row);
+      value = num;
+    } else if (!strcmp(name, "Ms"))
+      value = "\033]52;%p1%s;%p2%s\007";
+    else if (!strcmp(name, "Se"))
+      value = "\033[2 q";
+    else if (!strcmp(name, "Ss"))
+      value = "\033[%p1%d q";
+    xtreply(name, value);
+  }
+}
+
+static void dcsstring(const char *s, size_t len) {
+  if (len >= 2 && s[0] == '$' && s[1] == 'q')
+    decqss(s + 2, len - 2);
+  else if (len >= 2 && s[0] == '+' && s[1] == 'q')
+    xtgettcap(s + 2, len - 2);
+}
+
 void strhandle(void) {
   char *p = NULL, *dec;
   int j, narg, par;
 
   term.esc &= ~(ESC_STR_END | ESC_STR);
+  strescseq.buf[strescseq.len] = '\0';
+  if (strescseq.type == ']' && strescseq.len >= 2 &&
+      strescseq.buf[0] == '8' && strescseq.buf[1] == ';') {
+    tosc8(strescseq.buf + 2);
+    return;
+  }
+  if (strescseq.type == 'P') {
+    dcsstring(strescseq.buf, strescseq.len);
+    return;
+  }
   strparse();
   par = (narg = strescseq.narg) ? atoi(strescseq.args[0]) : 0;
 
@@ -2438,6 +2810,7 @@ check_control_code:
     if (term.c.x + 1 < term.col) {
       gp[1].u = '\0';
       gp[1].mode = ATTR_WDUMMY;
+      gp[1].link = term.link;
     }
   }
   if (term.c.x + width < term.col) {
@@ -3695,6 +4068,32 @@ static void viparagraph(int dir) {
   }
 }
 
+void openurl(const char *url) {
+  pid_t p;
+  if (!url || !ishttpurl(url))
+    return;
+  p = fork();
+  if (p == 0) {
+    if (fork() != 0)
+      _exit(0);
+    setsid();
+    {
+      int fd = open("/dev/null", O_RDWR);
+      if (fd >= 0) {
+        dup2(fd, 0);
+        dup2(fd, 1);
+        dup2(fd, 2);
+        if (fd > 2)
+          close(fd);
+      }
+    }
+    execlp("xdg-open", "xdg-open", url, (char *)NULL);
+    _exit(1);
+  } else if (p > 0) {
+    waitpid(p, NULL, 0);
+  }
+}
+
 static void viopenurl(void) {
   Line l = vigline(vi.gy);
   int len = vilinelen_global(vi.gy);
@@ -3708,6 +4107,14 @@ static void viopenurl(void) {
   const char *starts[] = {"http://", "https://"};
   int i;
   char url[1024];
+
+  if (vi.gx >= 0 && vi.gx < term.col) {
+    int id = l[vi.gx].link;
+    if (id > 0 && id <= linkcount) {
+      openurl(links[id - 1]);
+      return;
+    }
+  }
 
   for (x = 0; x < len; x++) {
     Rune u;
@@ -3752,28 +4159,7 @@ static void viopenurl(void) {
   free(cols);
   if (!url[0])
     return;
-  {
-    pid_t p = fork();
-    if (p == 0) {
-      if (fork() != 0)
-        _exit(0);
-      setsid();
-      {
-        int fd = open("/dev/null", O_RDWR);
-        if (fd >= 0) {
-          dup2(fd, 0);
-          dup2(fd, 1);
-          dup2(fd, 2);
-          if (fd > 2)
-            close(fd);
-        }
-      }
-      execlp("xdg-open", "xdg-open", url, (char *)NULL);
-      _exit(1);
-    } else if (p > 0) {
-      waitpid(p, NULL, 0);
-    }
-  }
+  openurl(url);
 }
 
 static void vicenter(void) {
