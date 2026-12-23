@@ -198,6 +198,9 @@ static void tdumpsel(void);
 static void tdumpline(int);
 static void tdump(void);
 static void tclearregion(int, int, int, int);
+static void tblankcell(Glyph *, const Glyph *);
+static void tblankrange(int, int, int);
+static void tbreakwide(int, int);
 static void tcursor(int);
 static void tdeletechar(int);
 static void tdeleteline(int);
@@ -213,7 +216,7 @@ static void treset(void);
 static void tscrollup(int, int, int);
 static void tscrolldown(int, int, int);
 static void tsetattr(const int *, int);
-static void tsetchar(Rune, const Glyph *, int, int);
+static void tsetchar(Rune, const Glyph *, int, int, int);
 static void tsetdirt(int, int);
 static void tsetscroll(int, int);
 static void tswapscreen(void);
@@ -1428,8 +1431,51 @@ void tmoveto(int x, int y) {
   term.c.y = LIMIT(y, miny, maxy);
 }
 
-void tsetchar(Rune u, const Glyph *attr, int x, int y) {
-  int x1 = x, x2 = x;
+static void tblankcell(Glyph *gp, const Glyph *attr) {
+  *gp = *attr;
+  gp->mode = 0;
+  gp->u = ' ';
+  gp->link = 0;
+}
+
+/* Blank a range without adjusting wide pairs at its edges. */
+static void tblankrange(int y, int x1, int x2) {
+  Glyph *line = term.line[y];
+  int x;
+
+  if (x1 > x2)
+    return;
+  for (x = x1; x <= x2; x++) {
+    if (selected(x, y))
+      selclear();
+    tblankcell(&line[x], &term.c.attr);
+  }
+  term.dirty[y] = 1;
+  vi.matches_valid = 0;
+  if (xsixel_clear_range(term.line, term.row, y, x1, x2))
+    tfulldirt();
+}
+
+/* A wide lead at x owns the ATTR_WDUMMY cell at x + 1. */
+static void tbreakwide(int y, int x) {
+  Glyph *line = term.line[y];
+
+  if (x < 0 || x >= term.col)
+    return;
+  if (line[x].mode & ATTR_WIDE) {
+    if (x + 1 < term.col)
+      tblankrange(y, x, x + 1);
+    else
+      tblankrange(y, x, x);
+  } else if (line[x].mode & ATTR_WDUMMY) {
+    if (x > 0)
+      tblankrange(y, x - 1, x);
+    else
+      tblankrange(y, x, x);
+  }
+}
+
+void tsetchar(Rune u, const Glyph *attr, int x, int y, int width) {
   static const char *vt100_0[62] = {
       /* 0x41 - 0x7e */
       "↑", "↓", "→", "←", "█", "▚", "☃",      /* A - G */
@@ -1441,6 +1487,8 @@ void tsetchar(Rune u, const Glyph *attr, int x, int y) {
       "⎻", "─", "⎼", "⎽", "├", "┤", "┴", "┬", /* p - w */
       "│", "≤", "≥", "π", "≠", "£", "·",      /* x - ~ */
   };
+  Glyph *line = term.line[y];
+  int x1 = x, x2 = x;
 
   /*
    * The table is proudly stolen from rxvt.
@@ -1449,37 +1497,47 @@ void tsetchar(Rune u, const Glyph *attr, int x, int y) {
       vt100_0[u - 0x41])
     utf8decode(vt100_0[u - 0x41], &u, UTF_SIZ);
 
-  if (term.line[y][x].mode & ATTR_WIDE) {
-    if (x + 1 < term.col) {
-      term.line[y][x + 1].u = ' ';
-      term.line[y][x + 1].mode &= ~ATTR_WDUMMY;
-      term.line[y][x + 1].link = 0;
-      x2 = x + 1;
-    }
-  } else if (term.line[y][x].mode & ATTR_WDUMMY) {
-    if (x > 0) {
-      term.line[y][x - 1].u = ' ';
-      term.line[y][x - 1].mode &= ~ATTR_WIDE;
-      term.line[y][x - 1].link = 0;
+  if (line[x].mode & ATTR_WIDE) {
+    x2 = MIN(x + 1, term.col - 1);
+    tbreakwide(y, x);
+  } else if (line[x].mode & ATTR_WDUMMY) {
+    if (x > 0)
       x1 = x - 1;
-    }
+    tbreakwide(y, x);
+  }
+
+  if (width == 2 && x + 1 < term.col &&
+      (line[x + 1].mode & ATTR_WIDE)) {
+    x2 = MAX(x2, MIN(x + 2, term.col - 1));
+    tbreakwide(y, x + 1);
+  }
+
+  line[x] = *attr;
+  line[x].u = u;
+  line[x].mode &= ~(ATTR_WIDE | ATTR_WDUMMY);
+  line[x].link = term.link;
+
+  if (isboxdraw(u))
+    line[x].mode |= ATTR_BOXDRAW;
+
+  if (width == 2 && x + 1 < term.col) {
+    line[x].mode |= ATTR_WIDE;
+    tblankcell(&line[x + 1], attr);
+    line[x + 1].u = '\0';
+    line[x + 1].mode = ATTR_WDUMMY;
+    line[x + 1].link = term.link;
+    x2 = x + 1;
   }
 
   term.dirty[y] = 1;
-  term.line[y][x] = *attr;
-  term.line[y][x].u = u;
-  term.line[y][x].link = term.link;
-
-  if (isboxdraw(u))
-    term.line[y][x].mode |= ATTR_BOXDRAW;
-
+  vi.matches_valid = 0;
   if (xsixel_clear_range(term.line, term.row, y, x1, x2))
     tfulldirt();
 }
 
 void tclearregion(int x1, int y1, int x2, int y2) {
-  int x, y, temp;
-  Glyph *gp;
+  int x, y, temp, lx1, lx2;
+  Glyph *line;
 
   if (x1 > x2)
     temp = x1, x1 = x2, x2 = temp;
@@ -1493,50 +1551,76 @@ void tclearregion(int x1, int y1, int x2, int y2) {
 
   vi.matches_valid = 0;
   for (y = y1; y <= y2; y++) {
+    line = term.line[y];
+    lx1 = x1;
+    lx2 = x2;
+    if (lx1 > 0 && (line[lx1].mode & ATTR_WDUMMY))
+      lx1--;
+    if (lx2 + 1 < term.col && (line[lx2].mode & ATTR_WIDE))
+      lx2++;
     term.dirty[y] = 1;
-    for (x = x1; x <= x2; x++) {
-      gp = &term.line[y][x];
+    for (x = lx1; x <= lx2; x++) {
       if (selected(x, y))
         selclear();
-      gp->fg = term.c.attr.fg;
-      gp->bg = term.c.attr.bg;
-      gp->mode = 0;
-      gp->u = ' ';
-      gp->link = 0;
+      tblankcell(&line[x], &term.c.attr);
     }
-    if (xsixel_clear_range(term.line, term.row, y, x1, x2))
+    if (xsixel_clear_range(term.line, term.row, y, lx1, lx2))
       tfulldirt();
   }
 }
 
 void tdeletechar(int n) {
-  int dst, src, size;
-  Glyph *line;
+  int dst, src, size, tail;
+  Glyph *line = term.line[term.c.y];
 
   LIMIT(n, 0, term.col - term.c.x);
+  if (n <= 0)
+    return;
 
   dst = term.c.x;
-  src = term.c.x + n;
+  src = dst + n;
   size = term.col - src;
-  line = term.line[term.c.y];
+  tail = term.col - n;
 
-  memmove(&line[dst], &line[src], size * sizeof(Glyph));
-  tclearregion(term.col - n, term.c.y, term.col - 1, term.c.y);
+  if (dst < term.col && (line[dst].mode & ATTR_WDUMMY))
+    tbreakwide(term.c.y, dst);
+  if (src < term.col && (line[src].mode & ATTR_WDUMMY))
+    tbreakwide(term.c.y, src);
+
+  if (size > 0)
+    memmove(&line[dst], &line[src], size * sizeof(Glyph));
+  term.dirty[term.c.y] = 1;
+  vi.matches_valid = 0;
+  if (xsixel_clear_range(term.line, term.row, term.c.y, dst, term.col - 1))
+    tfulldirt();
+  tblankrange(term.c.y, tail, term.col - 1);
 }
 
 void tinsertblank(int n) {
-  int dst, src, size;
-  Glyph *line;
+  int dst, src, size, last;
+  Glyph *line = term.line[term.c.y];
 
   LIMIT(n, 0, term.col - term.c.x);
+  if (n <= 0)
+    return;
 
-  dst = term.c.x + n;
   src = term.c.x;
+  dst = src + n;
   size = term.col - dst;
-  line = term.line[term.c.y];
+  last = src + size - 1;
 
-  memmove(&line[dst], &line[src], size * sizeof(Glyph));
-  tclearregion(src, term.c.y, dst - 1, term.c.y);
+  if (src < term.col && (line[src].mode & ATTR_WDUMMY))
+    tbreakwide(term.c.y, src);
+  if (size > 0 && (line[last].mode & ATTR_WIDE))
+    tbreakwide(term.c.y, last);
+
+  if (size > 0)
+    memmove(&line[dst], &line[src], size * sizeof(Glyph));
+  term.dirty[term.c.y] = 1;
+  vi.matches_valid = 0;
+  if (xsixel_clear_range(term.line, term.row, term.c.y, src, term.col - 1))
+    tfulldirt();
+  tblankrange(term.c.y, src, dst - 1);
 }
 
 void tinsertblankline(int n) {
@@ -2842,7 +2926,7 @@ void tdectest(char c) {
   if (c == '8') { /* DEC screen alignment test. */
     for (x = 0; x < term.col; ++x) {
       for (y = 0; y < term.row; ++y)
-        tsetchar('E', &term.c.attr, x, y);
+        tsetchar('E', &term.c.attr, x, y, 1);
     }
   }
 }
@@ -2902,7 +2986,7 @@ void tcontrolcode(uchar ascii) {
     term.charset = 1 - (ascii - '\016');
     return;
   case '\032': /* SUB */
-    tsetchar('?', &term.c.attr, term.c.x, term.c.y);
+    tsetchar('?', &term.c.attr, term.c.x, term.c.y, 1);
     /* FALLTHROUGH */
   case '\030': /* CAN */
     csireset();
@@ -3051,7 +3135,6 @@ void tputc(Rune u) {
   char c[UTF_SIZ];
   int control;
   int width, len;
-  Glyph *gp;
 
   if (vi.pattern[0])
     vi.matches_valid = 0;
@@ -3146,35 +3229,20 @@ check_control_code:
   if (selected(term.c.x, term.c.y))
     selclear();
 
-  gp = &term.line[term.c.y][term.c.x];
   if (IS_SET(MODE_WRAP) && (term.c.state & CURSOR_WRAPNEXT)) {
-    gp->mode |= ATTR_WRAP;
+    term.line[term.c.y][term.c.x].mode |= ATTR_WRAP;
     tnewline(1);
-    gp = &term.line[term.c.y][term.c.x];
   }
 
   if (IS_SET(MODE_INSERT) && term.c.x + width < term.col)
-    memmove(gp + width, gp, (term.col - term.c.x - width) * sizeof(Glyph));
+    tinsertblank(width);
 
-  if (term.c.x + width > term.col) {
+  if (term.c.x + width > term.col)
     tnewline(1);
-    gp = &term.line[term.c.y][term.c.x];
-  }
 
-  tsetchar(u, &term.c.attr, term.c.x, term.c.y);
+  tsetchar(u, &term.c.attr, term.c.x, term.c.y, width);
   term.lastc = u;
 
-  if (width == 2) {
-    gp->mode |= ATTR_WIDE;
-    if (term.c.x + 1 < term.col) {
-      gp[1].u = '\0';
-      gp[1].mode = ATTR_WDUMMY;
-      gp[1].link = term.link;
-      if (xsixel_clear_range(term.line, term.row, term.c.y, term.c.x + 1,
-                             term.c.x + 1))
-        tfulldirt();
-    }
-  }
   if (term.c.x + width < term.col) {
     tmoveto(term.c.x + width, term.c.y);
   } else {
@@ -3213,7 +3281,7 @@ int twrite(const char *buf, int buflen, int show_ctrl) {
 }
 
 void tresize(int col, int row) {
-  int i, j;
+  int i, j, shrunk;
   int minrow = MIN(row, term.row);
   int mincol = MIN(col, term.col);
   int *bp;
@@ -3223,6 +3291,7 @@ void tresize(int col, int row) {
     fprintf(stderr, "tresize: error resizing to %dx%d\n", col, row);
     return;
   }
+  shrunk = col < term.col;
 
   /*
    * slide screen to keep cursor where we expect it -
@@ -3251,10 +3320,8 @@ void tresize(int col, int row) {
 
   for (i = 0; i < HISTSIZE; i++) {
     term.hist[i] = xrealloc(term.hist[i], col * sizeof(Glyph));
-    for (j = mincol; j < col; j++) {
-      term.hist[i][j] = term.c.attr;
-      term.hist[i][j].u = ' ';
-    }
+    for (j = mincol; j < col; j++)
+      tblankcell(&term.hist[i][j], &term.c.attr);
   }
 
   /* resize each row to new width, zero-pad if needed */
@@ -3269,6 +3336,11 @@ void tresize(int col, int row) {
     term.alt[i] = xmalloc(col * sizeof(Glyph));
   }
   if (col > term.col) {
+    for (i = 0; i < minrow; i++)
+      for (j = term.col; j < col; j++) {
+        tblankcell(&term.line[i][j], &term.c.attr);
+        tblankcell(&term.alt[i][j], &term.c.attr);
+      }
     bp = term.tabs + term.col;
 
     memset(bp, 0, sizeof(*term.tabs) * (col - term.col));
@@ -3280,6 +3352,19 @@ void tresize(int col, int row) {
   /* update terminal size */
   term.col = col;
   term.row = row;
+  if (shrunk) {
+    vi.matches_valid = 0;
+    for (i = 0; i < minrow; i++) {
+      if (term.line[i][col - 1].mode & ATTR_WIDE)
+        tblankcell(&term.line[i][col - 1], &term.c.attr);
+      if (term.alt[i][col - 1].mode & ATTR_WIDE)
+        tblankcell(&term.alt[i][col - 1], &term.c.attr);
+    }
+    for (i = 0; i < HISTSIZE; i++)
+      if (term.hist[i][col - 1].mode & ATTR_WIDE)
+        tblankcell(&term.hist[i][col - 1], &term.c.attr);
+    tsetdirt(0, minrow - 1);
+  }
   /* reset scrolling region */
   tsetscroll(0, row - 1);
   /* make use of the LIMIT in tmoveto */
