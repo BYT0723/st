@@ -6,7 +6,7 @@
 # Run: ./tests/extended-osc-check.sh [display]
 set -eu
 
-DISPLAY_NUM=${1:-:86}
+DISPLAY_NUM=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
 
@@ -27,13 +27,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-DISPLAY=$DISPLAY_NUM
-export DISPLAY
-Xvfb "$DISPLAY_NUM" -screen 0 640x480x24 -nolisten tcp -noreset \
-  >"$WORK/xvfb.log" 2>&1 &
-XVFBPID=$!
+if [ -n "$DISPLAY_NUM" ]; then
+  DISPLAY=$DISPLAY_NUM
+  export DISPLAY
+  Xvfb "$DISPLAY_NUM" -screen 0 640x480x24 -nolisten tcp -noreset \
+    >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+else
+  : >"$WORK/display"
+  Xvfb -displayfd 3 -screen 0 640x480x24 -nolisten tcp -noreset \
+    3>"$WORK/display" >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+  i=0
+  while [ ! -s "$WORK/display" ]; do
+    kill -0 "$XVFBPID" 2>/dev/null ||
+      { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
+    sleep 0.1
+  done
+  DISPLAY=":$(cat "$WORK/display")"
+  export DISPLAY
+fi
 i=0
 until xrdb -query >/dev/null 2>&1; do
+  kill -0 "$XVFBPID" 2>/dev/null ||
+    { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
   i=$((i + 1))
   [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
   sleep 0.1
@@ -86,6 +105,7 @@ EOF
 xrdb -load "$WORK/old.xrdb"
 
 cat >"$WORK/colors.py" <<'PY'
+import hashlib
 import os
 import select
 import sys
@@ -96,6 +116,14 @@ from Xlib import X, display
 
 outfile, ready, go = sys.argv[1:4]
 
+
+def state_hash():
+    dd = display.Display()
+    ww = dd.create_resource_object('window', int(os.environ['WINDOWID'], 0))
+    gg = ww.get_geometry()
+    data = ww.get_image(0, 0, gg.width, gg.height, X.ZPixmap, 0xffffffff).data
+    dd.close()
+    return hashlib.sha256(bytes(data)).hexdigest()
 
 def query(seq):
     os.write(1, seq)
@@ -147,6 +175,7 @@ try:
     time.sleep(0.2)
 
     # Runtime state-only OSC protocols: valid and malformed forms.
+    before_state = state_hash()
     state_seqs = [
         b'\x1b]7;file://host/tmp/st\x1b\\',
         b'\x1b]7;not-a-uri\x1b\\',
@@ -171,6 +200,9 @@ try:
     for seq in state_seqs:
         os.write(1, seq)
         time.sleep(0.02)
+
+    time.sleep(0.1)
+    results['state_same'] = b'1' if state_hash() == before_state else b'0'
 
     for code in (10, 11, 12):
         results['init%d' % code] = query(b'\x1b]%d;?\a' % code)
@@ -283,6 +315,8 @@ if got.get('px_set') != bytes((0, 229, 0)):
 if got.get('px_reset') != bytes((0x17, 0x18, 0x22)):
     raise SystemExit('FAIL: OSC 111 did not restore background: %r' %
                      got.get('px_reset'))
+if got.get('state_same') != b'1':
+    raise SystemExit('FAIL: state-only OSC sequences changed screen/state: %r' % (got.get('state_same'),))
 print('PASS: OSC color set/query/reset and theme reload work')
 PY
 

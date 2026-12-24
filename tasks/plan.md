@@ -15,14 +15,14 @@ in scrollback until their line leaves the history ring. Resize still clears imag
 - Add targeted `xsixel_clear_line(Line)` and call it from `tscrollup`/`tscrolldown`
   for lines being erased or recycled; preserve images on lines moving to history.
 - Keep the existing bounded image limits and XRender renderer unchanged.
-- Advertise sixel via `vtiden = "\033[?4;6c"` for DA1 and DECID.
+- Advertise sixel via `vtiden = "\033[?6;4c"` for DA1 and DECID.
 
 ## Task List
 
 ### Phase 1: DA1 and line anchoring
 
 - [x] Task 1: Advertise sixel in DA1/DECID and update terminal query expectations.
-  - Acceptance: `CSI c`, `CSI 0 c`, DECID reply `CSI ? 4 ; 6 c`; existing query tests updated.
+  - Acceptance: `CSI c`, `CSI 0 c`, DECID reply `CSI ? 6 ; 4 c`; existing query tests updated.
   - Verification: `make`; `tests/terminal-queries-check.sh`.
   - Files: `config.h`, `tests/terminal-queries-check.sh`.
   - Scope: Small.

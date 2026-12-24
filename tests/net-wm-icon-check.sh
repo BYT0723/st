@@ -4,7 +4,7 @@
 # Run: ./tests/net-wm-icon-check.sh [display]
 set -eu
 
-DISPLAY_NUM=${1:-:93}
+DISPLAY_NUM=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
 ICON_HEADER=$ROOT/st_icon.h
@@ -26,13 +26,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-DISPLAY=$DISPLAY_NUM
-export DISPLAY
-Xvfb "$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp -noreset \
-  >"$WORK/xvfb.log" 2>&1 &
-XVFBPID=$!
+if [ -n "$DISPLAY_NUM" ]; then
+  DISPLAY=$DISPLAY_NUM
+  export DISPLAY
+  Xvfb "$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp -noreset \
+    >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+else
+  : >"$WORK/display"
+  Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp -noreset \
+    3>"$WORK/display" >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+  i=0
+  while [ ! -s "$WORK/display" ]; do
+    kill -0 "$XVFBPID" 2>/dev/null ||
+      { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
+    sleep 0.1
+  done
+  DISPLAY=":$(cat "$WORK/display")"
+  export DISPLAY
+fi
 i=0
 until xrdb -query >/dev/null 2>&1; do
+  kill -0 "$XVFBPID" 2>/dev/null ||
+    { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
   i=$((i + 1))
   [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
   sleep 0.1

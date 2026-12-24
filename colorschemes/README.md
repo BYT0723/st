@@ -9,5 +9,5 @@ This port offers the colors needed for ST's header file.
 ### Usage
 
 1. Choose your flavour.
-2. Copy the contents of `flavor.h` and replace into your st build's `config.h`.
-3. Then `make install` it in st folder.
+2. Select the matching header in `config.h` (by default `#include "colorschemes/tokyonight_night.h"`), or edit that included file directly rather than duplicating its contents in `config.h`.
+3. Then run `make install` in the st folder.

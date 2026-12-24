@@ -22,7 +22,9 @@ st.o: config.h st.h win.h
 x.o: arg.h config.h st.h win.h st_icon.h
 boxdraw.o: config.h st.h boxdraw_data.h
 
-$(OBJ): config.h config.mk
+$(OBJ): config.h config.mk colorschemes/tokyonight_day.h \
+	colorschemes/tokyonight_moon.h colorschemes/tokyonight_night.h \
+	colorschemes/tokyonight_storm.h
 
 st: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(STLDFLAGS)
@@ -33,7 +35,8 @@ clean:
 dist: clean
 	mkdir -p st-$(VERSION)
 	cp -R FAQ LEGACY TODO LICENSE Makefile README config.mk\
-		config.h st.info st.1 arg.h st.h win.h st_icon.h $(SRC)\
+		config.h st.info st.1 arg.h st.h win.h st_icon.h boxdraw_data.h\
+		colorschemes $(SRC)\
 		st-$(VERSION)
 	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
 	rm -rf st-$(VERSION)
@@ -45,14 +48,13 @@ install: st
 	mkdir -p $(DESTDIR)$(MANPREFIX)/man1
 	sed "s/VERSION/$(VERSION)/g" < st.1 > $(DESTDIR)$(MANPREFIX)/man1/st.1
 	chmod 644 $(DESTDIR)$(MANPREFIX)/man1/st.1
-	tic -sx st.info
+	mkdir -p $(DESTDIR)$(PREFIX)/share/terminfo
+	tic -sx -o $(DESTDIR)$(PREFIX)/share/terminfo st.info
 	@echo Please see the README file regarding the terminfo entry of st.
-	# mkdir -p $(DESTDIR)$(APPPREFIX)
-	# cp -f st.desktop $(DESTDIR)$(APPPREFIX)
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/st
-	rm -f $(DESTDIR)$(APPPREFIX)/st.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/terminfo/s/st
 	rm -f $(DESTDIR)$(MANPREFIX)/man1/st.1
 
 .PHONY: all options clean dist install uninstall

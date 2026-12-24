@@ -5,7 +5,9 @@ st is a simple terminal emulator for X which sucks less.
 
 Requirements
 ------------
-In order to build st you need the Xlib header files.
+In order to build st you need the Xlib, Xft, Xrender, Xcursor,
+fontconfig, FreeType2, and HarfBuzz development header files, plus
+pkg-config.
 
 
 Installation
@@ -24,7 +26,7 @@ Running st
 If you did not install st with make clean install, you must compile
 the st terminfo entry with the following command:
 
-    tic -sx st.info
+    mkdir -p ~/.terminfo && tic -sx -o ~/.terminfo st.info
 
 See the man page for additional details.
 

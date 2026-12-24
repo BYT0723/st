@@ -20,7 +20,7 @@ XRender renderer without changing the text grid model or adding dependencies.
   `term.scr > 0` (scrollback view).
 - ED 2 clears active-screen images; RIS clears both screens; resize clears all
   images.
-- `vtiden` is `\033[?6c`, so DA1/DECID do not advertise sixel support.
+- `vtiden` is `\033[?6;4c`, so DA1/DECID advertise sixel support.
 
 ## New Behavior
 

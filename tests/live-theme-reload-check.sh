@@ -118,6 +118,8 @@ EOF
     echo "SKIP: cursor assertions (Xfixes dev unavailable)"
     CURSOR_TEST=0
   fi
+else
+  echo "SKIP: cursor assertions (cursor themes unavailable)"
 fi
 
 cat >"$WORK/probe.py" <<'EOF'

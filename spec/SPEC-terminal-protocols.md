@@ -81,7 +81,7 @@ Each new test follows the existing pattern: isolated `Xvfb`, `xrdb`, temporary `
 - DECRQSS: `DCS $ q m ST`, `DCS $ q r ST`, `DCS $ q SP q ST` return `DCS 1 $ r` with current SGR/scroll-region/cursor-style values; unknown returns `DCS 0 $ r ST`.
 - XTGETTCAP: required capabilities return per-name `DCS 1 + r <hexname>=<hexvalue> ST` with 256/RGB/TN/cols/lines/values correct, booleans use empty value, unknown names return `DCS 0 + r <hexname> ST`, malformed input returns `DCS 0 + r ST` without crashing.
 - DECRQM: both `CSI Ps $ p` and `CSI ? Ps $ p` reply `CSI [?] Ps ; Pm $ y` with Pm 1/2 matching actual state for implemented ANSI and private modes, 0 for unknown/unsupported, including 2031/2026/1007/1016.
-- DA2: `CSI > c` and `CSI > 0 c` reply `CSI > 1 ; 10 ; 0 c`; DA1 still replies `CSI ? 6 c`.
+- DA2: `CSI > c` and `CSI > 0 c` reply `CSI > 1 ; 10 ; 0 c`; DA1 still replies `CSI ? 6 ; 4 c`.
 - Existing test scripts continue to pass, and all four new test scripts pass.
 
 ## Out of Scope (Deferred)

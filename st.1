@@ -4,6 +4,10 @@ st \- simple terminal
 .SH SYNOPSIS
 .B st
 .RB [ \-aiv ]
+.RB [ \-A
+.IR alpha ]
+.RB [ \-s
+.IR size ]
 .RB [ \-c
 .IR class ]
 .RB [ \-f
@@ -28,6 +32,10 @@ st \- simple terminal
 .PP
 .B st
 .RB [ \-aiv ]
+.RB [ \-A
+.IR alpha ]
+.RB [ \-s
+.IR size ]
 .RB [ \-c
 .IR class ]
 .RB [ \-f
@@ -55,8 +63,14 @@ is a simple terminal emulator.
 .B \-a
 disable alternate screens in terminal
 .TP
+.BI \-A " alpha"
+defines terminal background opacity (0 to 1).
+.TP
+.BI \-s " size"
+defines the font size.
+.TP
 .BI \-c " class"
-defines the window class (default $TERM).
+defines the window class (default 'st').
 .TP
 .BI \-f " font"
 defines the
@@ -73,7 +87,7 @@ for further details.
 will fixate the position given with the -g option.
 .TP
 .BI \-n " name"
-defines the window instance name (default $TERM).
+defines the window instance name (default 'st').
 .TP
 .BI \-o " iofile"
 writes all the I/O to
@@ -142,13 +156,13 @@ Print the full screen to the
 Print the selection to the
 .I iofile.
 .TP
-.B Ctrl-Shift-Page Up
+.B Ctrl+=
 Increase font size.
 .TP
-.B Ctrl-Shift-Page Down
+.B Ctrl+-
 Decrease font size.
 .TP
-.B Ctrl-Shift-Home
+.B Ctrl+0
 Reset to default font size.
 .TP
 .B Ctrl-Shift-y

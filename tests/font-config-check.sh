@@ -6,7 +6,7 @@
 # Run: ./tests/font-config-check.sh [display]
 set -eu
 
-DISPLAY_NUM=${1:-:89}
+DISPLAY_NUM=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
 
@@ -25,13 +25,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-DISPLAY=$DISPLAY_NUM
-export DISPLAY
-Xvfb "$DISPLAY_NUM" -screen 0 1024x768x24 -nolisten tcp -noreset \
-  >"$WORK/xvfb.log" 2>&1 &
-XVFBPID=$!
+if [ -n "$DISPLAY_NUM" ]; then
+  DISPLAY=$DISPLAY_NUM
+  export DISPLAY
+  Xvfb "$DISPLAY_NUM" -screen 0 1024x768x24 -nolisten tcp -noreset \
+    >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+else
+  : >"$WORK/display"
+  Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -noreset \
+    3>"$WORK/display" >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+  i=0
+  while [ ! -s "$WORK/display" ]; do
+    kill -0 "$XVFBPID" 2>/dev/null ||
+      { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
+    sleep 0.1
+  done
+  DISPLAY=":$(cat "$WORK/display")"
+  export DISPLAY
+fi
 i=0
 until xrdb -query >/dev/null 2>&1; do
+  kill -0 "$XVFBPID" 2>/dev/null ||
+    { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
   i=$((i + 1))
   [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
   sleep 0.1
@@ -79,8 +98,11 @@ EMB_H=$2
 [ "$EMB_W" = "$DEF_W" ] && [ "$EMB_H" = "$DEF_H" ] || \
   fail "embedded pixelsize in -f changed size: default ${DEF_W}x${DEF_H}, got ${EMB_W}x${EMB_H}"
 
-set -- $(launch_geom -f "Noto Sans Mono CJK SC")
-[ "$1" -gt 0 ] && [ "$2" -gt 0 ] || fail "-f family override failed to start"
+set -- $(launch_geom -f "0xProto Nerd Font Mono")
+ALT_W=$1
+ALT_H=$2
+[ "$ALT_W" != "$DEF_W" ] || [ "$ALT_H" != "$DEF_H" ] || \
+  fail "-f family override did not change geometry: ${ALT_W}x${ALT_H}"
 
 if "$BIN" -s nope -e true >"$WORK/invalid.log" 2>&1; then
   fail "invalid -s value was accepted"

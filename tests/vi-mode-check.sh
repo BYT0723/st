@@ -233,22 +233,45 @@ key Y
 expect_clip 'epsilon zeta'
 
 # Search history: Up/Down and Ctrl+P/Ctrl+N.
+key g
+key slash
+typ 'delta'
+key Return
+key g
+key slash
+typ 'gamma'
+key Return
+key g
+key slash
+typ 'zeta'
+key Return
+key Y
+expect_clip 'zeta'
 key slash
 key Up
 key Return
 key Y
-expect_clip 'epsilon zeta'
+expect_clip 'zeta'
 key slash
 key Up
 key Up
 key Return
 key Y
-expect_clip 'epsilon zeta'
+expect_clip 'gamma'
 key slash
 key ctrl+p
+key ctrl+p
+key ctrl+n
 key Return
 key Y
-expect_clip 'epsilon zeta'
+expect_clip 'zeta'
+key slash
+key Up
+key Up
+key Down
+key Return
+key Y
+expect_clip 'zeta'
 
 # Inline search f/F/t/T/;/, on the URL line and bracket line.
 key slash
@@ -421,6 +444,12 @@ typ 'ok'
 key Return
 sleep 0.25
 grep -q 'ok' "$WORK/input" || fail "i did not exit Vi mode"
+key ctrl+shift+space
+key ctrl+shift+space
+typ 'toggled'
+key Return
+sleep 0.25
+grep -q 'toggled' "$WORK/input" || fail "Ctrl+Shift+Space did not exit Vi mode"
 key ctrl+shift+space
 key ctrl+c
 typ 'yo'

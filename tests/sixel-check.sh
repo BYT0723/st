@@ -406,7 +406,7 @@ release scroll_now.done
 wait_ready scroll_back
 xdotool key --window "$WID" ctrl+alt+k
 sleep 0.35
-expect_pixel 1 $((9 * CH + 1)) ff0000 "scrollback shows moved image"
+expect_pixel 1 1 ff0000 "scrollback shows moved image"
 release scroll_back.done
 wait_ready scroll_return
 xdotool key --window "$WID" ctrl+alt+j

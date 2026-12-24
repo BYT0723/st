@@ -6,7 +6,7 @@
 # Run: ./tests/sync-output-check.sh [display]
 set -eu
 
-DISPLAY_NUM=${1:-:93}
+DISPLAY_NUM=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
 
@@ -29,13 +29,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-DISPLAY=$DISPLAY_NUM
-export DISPLAY
-Xvfb "$DISPLAY_NUM" -screen 0 640x480x24 -nolisten tcp -noreset \
-  >"$WORK/xvfb.log" 2>&1 &
-XVFBPID=$!
+if [ -n "$DISPLAY_NUM" ]; then
+  DISPLAY=$DISPLAY_NUM
+  export DISPLAY
+  Xvfb "$DISPLAY_NUM" -screen 0 640x480x24 -nolisten tcp -noreset \
+    >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+else
+  : >"$WORK/display"
+  Xvfb -displayfd 3 -screen 0 640x480x24 -nolisten tcp -noreset \
+    3>"$WORK/display" >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+  i=0
+  while [ ! -s "$WORK/display" ]; do
+    kill -0 "$XVFBPID" 2>/dev/null ||
+      { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
+    sleep 0.1
+  done
+  DISPLAY=":$(cat "$WORK/display")"
+  export DISPLAY
+fi
 i=0
 until xrdb -query >/dev/null 2>&1; do
+  kill -0 "$XVFBPID" 2>/dev/null ||
+    { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
   i=$((i + 1))
   [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
   sleep 0.1
@@ -54,11 +73,16 @@ print('%02x%02x%02x' % (b[2], b[1], b[0]))
 PY
 
 cat >"$WORK/child.py" <<'PY'
+import select
+import termios
+import tty
 import os
 import sys
 import time
 
 ready, go1, wrote1, go2, go3, wrote3 = sys.argv[1:7]
+_old_term = termios.tcgetattr(0)
+tty.setraw(0)
 
 
 def touch(path):
@@ -77,6 +101,17 @@ wait(go1)
 
 # Synchronized frame: full-screen red; must wait for reset.
 os.write(1, b'\033[?2026h\033[48;2;255;0;0m\033[2J')
+touch(wrote1)
+os.write(1, b'\033[6n')
+reply = b''
+deadline = time.monotonic() + 1.5
+while not reply.endswith(b'R') and time.monotonic() < deadline:
+    r, _, _ = select.select([0], [], [], 0.05)
+    if r:
+        reply += os.read(0, 256)
+if not reply.endswith(b'R'):
+    os._exit(1)
+time.sleep(0.05)
 touch(wrote1)
 wait(go2)
 os.write(1, b'\033[?2026l')
@@ -148,7 +183,6 @@ root = d.screen().root
 open(ready, 'w').close()
 while not os.path.exists(wrote):
     time.sleep(0.005)
-time.sleep(0.06)
 img = root.get_image(x, y, 1, 1, X.ZPixmap, 0xffffffff)
 b = img.data
 with open(out, 'w') as f:
@@ -174,14 +208,22 @@ SAMPLEPID=
 }
 
 # Reset flushes the pending frame.
+t0=$(date +%s%N)
 touch "$WORK/go2"
 wait_color ff0000 2
+t1=$(date +%s%N)
+ms=$(( (t1 - t0) / 1000000 ))
+[ "$ms" -le 500 ] || { echo "FAIL: reset flush took ${ms}ms"; cat "$WORK/st.log"; exit 1; }
 
 # Missing reset must not freeze drawing: bounded flush within 200 ms.
 sleep 0.1
 touch "$WORK/go3"
 wait_file "$WORK/wrote3"
+t0=$(date +%s%N)
 wait_color 00ff00 1
+t1=$(date +%s%N)
+ms=$(( (t1 - t0) / 1000000 ))
+[ "$ms" -le 400 ] || { echo "FAIL: deferred flush took ${ms}ms"; cat "$WORK/st.log"; exit 1; }
 
 kill -0 "$STPID" 2>/dev/null || { echo "FAIL: st exited"; cat "$WORK/st.log"; exit 1; }
 echo "PASS: mode 2026 defers, flushes on reset, and times out safely"

@@ -113,7 +113,7 @@ typedef struct {
   Window win;
   Drawable buf;
   GlyphFontSpec *specbuf; /* font spec buffer used for rendering */
-  Atom xembed, wmdeletewin, netwmname, netwmiconname, netwmpid;
+  Atom xembed, wmdeletewin, wmprotocols, netwmname, netwmiconname, netwmpid;
   struct {
     XIM xim;
     XIC xic;
@@ -561,6 +561,7 @@ void selnotify(XEvent *e) {
   int format;
   uchar *data, *last, *repl;
   Atom type, incratom, property = None;
+  static int paste_open;
 
   incratom = XInternAtom(xw.dpy, "INCR", 0);
 
@@ -590,6 +591,14 @@ void selnotify(XEvent *e) {
        */
       MODBIT(xw.attrs.event_mask, 0, PropertyChangeMask);
       XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask, &xw.attrs);
+      if (paste_open) {
+        ttywrite("\033[201~", 6, 0);
+        paste_open = 0;
+      }
+      if (data)
+        XFree(data);
+      XDeleteProperty(xw.dpy, xw.win, (int)property);
+      return;
     }
 
     if (type == incratom) {
@@ -617,22 +626,31 @@ void selnotify(XEvent *e) {
      * replace all '\n' with '\r'.
      * FIXME: Fix the computer world.
      */
-    repl = data;
-    last = data + nitems * format / 8;
-    while ((repl = memchr(repl, '\n', last - repl))) {
-      *repl++ = '\r';
-    }
+    size_t n = nitems * format / 8;
+    if (data && n > 0) {
+      repl = data;
+      last = data + n;
+      while (nitems > 0 &&
+             (repl = memchr(repl, '\n', last - repl))) {
+        *repl++ = '\r';
+      }
 
-    if (IS_SET(MODE_BRCKTPASTE) && ofs == 0)
-      ttywrite("\033[200~", 6, 0);
-    ttywrite((char *)data, nitems * format / 8, 1);
-    if (IS_SET(MODE_BRCKTPASTE) && rem == 0)
-      ttywrite("\033[201~", 6, 0);
-    XFree(data);
+      if (IS_SET(MODE_BRCKTPASTE) && !paste_open) {
+        ttywrite("\033[200~", 6, 0);
+        paste_open = 1;
+      }
+      ttywrite((char *)data, (int)n, 1);
+    }
+    if (data)
+      XFree(data);
     /* number of 32-bit chunks returned */
     ofs += nitems * format / 32;
   } while (rem > 0);
 
+  if (e->type == SelectionNotify && paste_open) {
+    ttywrite("\033[201~", 6, 0);
+    paste_open = 0;
+  }
   /*
    * Deleting the property again tells the selection owner to send the
    * next data chunk in the property.
@@ -1476,8 +1494,12 @@ void xloadcols(void) {
     }
 
   /* set alpha value of bg color */
-  if (opt_alpha)
-    alpha = strtof(opt_alpha, NULL);
+  if (opt_alpha) {
+    char *end;
+    alpha = strtof(opt_alpha, &end);
+    if (end == opt_alpha || *end != '\0' || !(alpha >= 0.0 && alpha <= 1.0))
+      die("invalid alpha: %s\n", opt_alpha);
+  }
   applybgalpha(&dc.col[defaultbg]);
   loaded = 1;
 }
@@ -1969,7 +1991,7 @@ void xinit(int cols, int rows) {
   XGCValues gcvalues;
   //  Cursor cursor;
   Window parent;
-  pid_t thispid = getpid();
+  unsigned long thispid = (unsigned long)getpid();
   XColor xmousefg, xmousebg;
   XWindowAttributes attr;
   XVisualInfo vis;
@@ -1987,11 +2009,13 @@ void xinit(int cols, int rows) {
     parent = XRootWindow(xw.dpy, xw.scr);
     xw.depth = 32;
   } else {
-    XGetWindowAttributes(xw.dpy, parent, &attr);
+    if (!XGetWindowAttributes(xw.dpy, parent, &attr))
+      die("could not get parent window attributes\n");
     xw.depth = attr.depth;
   }
 
-  XMatchVisualInfo(xw.dpy, xw.scr, xw.depth, TrueColor, &vis);
+  if (!XMatchVisualInfo(xw.dpy, xw.scr, xw.depth, TrueColor, &vis))
+    die("could not find matching visual\n");
   xw.vis = vis.visual;
 
   /* font */
@@ -2066,6 +2090,7 @@ void xinit(int cols, int rows) {
 
   xw.xembed = XInternAtom(xw.dpy, "_XEMBED", False);
   xw.wmdeletewin = XInternAtom(xw.dpy, "WM_DELETE_WINDOW", False);
+  xw.wmprotocols = XInternAtom(xw.dpy, "WM_PROTOCOLS", False);
   xw.netwmname = XInternAtom(xw.dpy, "_NET_WM_NAME", False);
   xw.netwmiconname = XInternAtom(xw.dpy, "_NET_WM_ICON_NAME", False);
   XSetWMProtocols(xw.dpy, xw.win, &xw.wmdeletewin, 1);
@@ -2169,6 +2194,8 @@ int xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len,
 
     /* Nothing was found. Use fontconfig to find matching font. */
     if (f >= frclen) {
+      XftFont *fallback = NULL;
+
       if (!font->set)
         font->set = FcFontSort(0, font->pattern, 1, 0, &fcres);
       fcsets[0] = font->set;
@@ -2191,27 +2218,38 @@ int xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len,
       FcDefaultSubstitute(fcpattern);
 
       fontpattern = FcFontSetMatch(0, fcsets, 1, fcpattern, &fcres);
-
-      /* Allocate memory for the new cache entry. */
-      if (frclen >= frccap) {
-        frccap += 16;
-        frc = xrealloc(frc, frccap * sizeof(Fontcache));
+      if (fontpattern) {
+        fallback = XftFontOpenPattern(xw.dpy, fontpattern);
+        if (fallback)
+          glyphidx = XftCharIndex(xw.dpy, fallback, rune);
       }
-
-      frc[frclen].font = XftFontOpenPattern(xw.dpy, fontpattern);
-      if (!frc[frclen].font)
-        die("XftFontOpenPattern failed seeking fallback font: %s\n",
-            strerror(errno));
-      frc[frclen].flags = frcflags;
-      frc[frclen].unicodep = rune;
-
-      glyphidx = XftCharIndex(xw.dpy, frc[frclen].font, rune);
-
-      f = frclen;
-      frclen++;
 
       FcPatternDestroy(fcpattern);
       FcCharSetDestroy(fccharset);
+
+      if (fallback && glyphidx) {
+        /* Allocate memory for the new cache entry. */
+        if (frclen >= frccap) {
+          frccap += 16;
+          frc = xrealloc(frc, frccap * sizeof(Fontcache));
+        }
+        frc[frclen].font = fallback;
+        frc[frclen].flags = frcflags;
+        frc[frclen].unicodep = rune;
+        f = frclen;
+        frclen++;
+      } else {
+        /* Do not cache missing glyphs: each one would add a font. */
+        if (fallback)
+          XftFontClose(xw.dpy, fallback);
+        specs[numspecs].font = font->match;
+        specs[numspecs].glyph = 0;
+        specs[numspecs].x = (short)xp;
+        specs[numspecs].y = (short)yp;
+        xp += runewidth;
+        numspecs++;
+        continue;
+      }
     }
 
     specs[numspecs].font = frc[f].font;
@@ -2275,7 +2313,7 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
   int charlen = len * ((base.mode & ATTR_WIDE) ? 2 : 1);
   int winx = win.hborderpx + x * win.cw, winy = win.vborderpx + y * win.ch,
       width = charlen * win.cw;
-  Color *fg, *bg, *temp, revfg, revbg, truefg, truebg, prebg;
+  Color *fg, *bg, *temp, revfg, revbg, truefg, truebg, prefg, prebg;
   XRenderColor colfg, colbg;
   XRectangle r;
 
@@ -2329,7 +2367,7 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
 
   /* Change basic system colors [0-7] to bright system colors [8-15] */
   if ((base.mode & ATTR_BOLD_FAINT) == ATTR_BOLD && BETWEEN(base.fg, 0, 7))
-    fg = &dc.col[base.fg];
+    fg = &dc.col[base.fg + 8];
 
   if (IS_SET(MODE_REVERSE)) {
     if (fg == &dc.col[defaultfg]) {
@@ -2376,11 +2414,18 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
   if (base.mode & ATTR_INVISIBLE)
     fg = bg;
 
-  if (bg->color.alpha < 0xffff) {
+  if (fg == bg && bg->color.alpha < 0xffff) {
     prebg = xpremulcolor(bg);
-    if (fg == bg)
-      fg = &prebg;
-    bg = &prebg;
+    fg = bg = &prebg;
+  } else {
+    if (fg->color.alpha < 0xffff) {
+      prefg = xpremulcolor(fg);
+      fg = &prefg;
+    }
+    if (bg->color.alpha < 0xffff) {
+      prebg = xpremulcolor(bg);
+      bg = &prebg;
+    }
   }
 
   if (dmode & DRAW_BG) {
@@ -2417,9 +2462,18 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
       const int widthThreshold = 28; // +1 width every widthThreshold px of font
       int wlw = (win.ch / widthThreshold) + 1; // Wave Line Width
       int linecolor;
+      int validcolor = 0;
       if ((base.ucolor[0] >= 0) &&
           !(base.mode & ATTR_BLINK && win.mode & MODE_BLINK) &&
           !(base.mode & ATTR_INVISIBLE)) {
+        if (base.ucolor[1] < 0)
+          validcolor = (size_t)base.ucolor[0] < dc.collen;
+        else
+          validcolor = BETWEEN(base.ucolor[0], 0, 255) &&
+                       BETWEEN(base.ucolor[1], 0, 255) &&
+                       BETWEEN(base.ucolor[2], 0, 255);
+      }
+      if (validcolor) {
         // Special color for underline
         // Index
         if (base.ucolor[1] < 0) {
@@ -2459,6 +2513,8 @@ void xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len,
         int wh = dc.font.descent - wlw / 2 - 1; // r.height/7;
         int wx = winx;
         int wy = winy + win.ch - dc.font.descent;
+        if (wh < 1)
+          wh = 1;
 
 #if UNDERCURL_STYLE == UNDERCURL_CURLY
         // Draw waves
@@ -3544,11 +3600,11 @@ static int xterm_event(XKeyEvent *e, KeyInfo *ki, int event, int level) {
 
 void kpress(XEvent *ev) {
   XKeyEvent *e = &ev->xkey;
-  KeySym ksym;
+  KeySym ksym = NoSymbol;
   char buf[64], *customkey;
-  int len;
+  int len = 0;
   Rune c;
-  Status status;
+  Status status = XLookupNone;
   Shortcut *bp;
   int kc = e->keycode;
   int release = ev->type == KeyRelease;
@@ -3578,10 +3634,16 @@ void kpress(XEvent *ev) {
   if (IS_SET(MODE_KBDLOCK))
     return;
 
-  if (xw.ime.xic)
+  if (xw.ime.xic) {
     len = XmbLookupString(xw.ime.xic, e, buf, sizeof buf, &ksym, &status);
-  else
+    if (status == XBufferOverflow || status == XLookupNone || len < 0 ||
+        len > (int)sizeof buf)
+      return;
+  } else {
     len = XLookupString(e, buf, sizeof buf, &ksym, NULL);
+    if (len < 0 || len > (int)sizeof buf)
+      return;
+  }
   /* 1. shortcuts */
   for (bp = shortcuts; bp < shortcuts + LEN(shortcuts); bp++) {
     if (ksym == bp->keysym && match(bp->mod, e->state)) {
@@ -3656,7 +3718,9 @@ void cmessage(XEvent *e) {
     } else if (e->xclient.data.l[1] == XEMBED_FOCUS_OUT) {
       win.mode &= ~MODE_FOCUSED;
     }
-  } else if (e->xclient.data.l[0] == xw.wmdeletewin) {
+  } else if (e->xclient.message_type == xw.wmprotocols &&
+             e->xclient.format == 32 &&
+             e->xclient.data.l[0] == xw.wmdeletewin) {
     ttyhangup();
     exit(0);
   }
@@ -3740,6 +3804,18 @@ void run(void) {
       flush = 1;
     wassyncing = syncing;
 
+    if (syncing && !syncarmed) {
+      syncuntil = now;
+      syncuntil.tv_nsec += 200000000L;
+      if (syncuntil.tv_nsec >= 1000000000L) {
+        syncuntil.tv_sec++;
+        syncuntil.tv_nsec -= 1000000000L;
+      }
+      syncarmed = 1;
+    } else if (!syncing) {
+      syncarmed = 0;
+    }
+
     /*
      * To reduce flicker and tearing, when new content or event
      * triggers drawing, we first wait a bit to ensure we got
@@ -3766,15 +3842,6 @@ void run(void) {
 
     /* Mode 2026: defer drawing until reset or a bounded timeout. */
     if (syncing) {
-      if (!syncarmed) {
-        clock_gettime(CLOCK_MONOTONIC, &syncuntil);
-        syncuntil.tv_nsec += 200000000L;
-        if (syncuntil.tv_nsec >= 1000000000L) {
-          syncuntil.tv_sec++;
-          syncuntil.tv_nsec -= 1000000000L;
-        }
-        syncarmed = 1;
-      }
       timeout = TIMEDIFF(syncuntil, now);
       if (timeout > 0)
         continue;
@@ -3803,11 +3870,11 @@ void run(void) {
 }
 
 void usage(void) {
-  die("usage: %s [-aiv] [-c class] [-f font] [-s size] [-g geometry]"
+  die("usage: %s [-aiv] [-A alpha] [-c class] [-f font] [-s size] [-g geometry]"
       " [-n name] [-o file]\n"
       "          [-T title] [-t title] [-w windowid]"
       " [[-e] command [args ...]]\n"
-      "       %s [-aiv] [-c class] [-f font] [-s size] [-g geometry]"
+      "       %s [-aiv] [-A alpha] [-c class] [-f font] [-s size] [-g geometry]"
       " [-n name] [-o file]\n"
       "          [-T title] [-t title] [-w windowid] -l line"
       " [stty_args ...]\n",

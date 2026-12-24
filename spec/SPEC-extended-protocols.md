@@ -1,6 +1,6 @@
 # Spec Delta: Extended Terminal Protocols — V2
 
-Status: proposed
+Status: implemented
 
 Source spec: `spec/SPEC-terminal-protocols.md`
 

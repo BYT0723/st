@@ -39,6 +39,15 @@ until xrdb -query >/dev/null 2>&1; do
   sleep 0.1
 done
 
+cat >"$WORK/theme.xrdb" <<'EOF'
+palette.background: #1a1b26
+palette.foreground: #c0caf5
+palette.cursor: #c0caf5
+palette.reverse_cursor: #1a1b26
+palette.color0: #15161e
+EOF
+xrdb -load "$WORK/theme.xrdb"
+
 cat >"$WORK/child.py" <<'PY'
 import sys, time
 ready = sys.argv[1]
@@ -51,7 +60,7 @@ open(ready, 'w').close()
 time.sleep(30)
 PY
 
-"$BIN" -g 40x10 -e python3 "$WORK/child.py" "$WORK/ready" \
+"$BIN" -A 0.9 -g 40x10 -e python3 "$WORK/child.py" "$WORK/ready" \
   >"$WORK/st.log" 2>&1 &
 STPID=$!
 i=0

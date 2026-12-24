@@ -5,7 +5,6 @@ VERSION = 0.8.4
 
 # paths
 PREFIX = /usr/local
-APPPREFIX = $(PREFIX)/share/applications
 MANPREFIX = $(PREFIX)/share/man
 
 X11INC = /usr/X11R6/include

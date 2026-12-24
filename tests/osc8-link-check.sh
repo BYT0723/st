@@ -6,7 +6,7 @@
 # Run: ./tests/osc8-link-check.sh [display]
 set -eu
 
-DISPLAY_NUM=${1:-:89}
+DISPLAY_NUM=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
 
@@ -25,13 +25,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-DISPLAY=$DISPLAY_NUM
-export DISPLAY
-Xvfb "$DISPLAY_NUM" -screen 0 640x480x24 -nolisten tcp -noreset \
-  >"$WORK/xvfb.log" 2>&1 &
-XVFBPID=$!
+if [ -n "$DISPLAY_NUM" ]; then
+  DISPLAY=$DISPLAY_NUM
+  export DISPLAY
+  Xvfb "$DISPLAY_NUM" -screen 0 640x480x24 -nolisten tcp -noreset \
+    >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+else
+  : >"$WORK/display"
+  Xvfb -displayfd 3 -screen 0 640x480x24 -nolisten tcp -noreset \
+    3>"$WORK/display" >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+  i=0
+  while [ ! -s "$WORK/display" ]; do
+    kill -0 "$XVFBPID" 2>/dev/null ||
+      { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
+    sleep 0.1
+  done
+  DISPLAY=":$(cat "$WORK/display")"
+  export DISPLAY
+fi
 i=0
 until xrdb -query >/dev/null 2>&1; do
+  kill -0 "$XVFBPID" 2>/dev/null ||
+    { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
   i=$((i + 1))
   [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
   sleep 0.1
@@ -51,12 +70,24 @@ open1 = b'\x1b]8;id=abc:foo=bar;https://example.com/path;with;semis\x1b\\'
 close = b'\x1b]8;;\x1b\\'
 open2 = b'\x1b]8;id=bel;http://example.org/bel\x07'
 bad = b'\x1b]8;;file:///tmp/nope\x07'
+open3 = b'\x1b]8;;https://overwrite.example/\x1b\\'
+open4 = b'\x1b]8;;https://erase.example/\x1b\\'
+open5 = b'\x1b]8;;https://wrap.example/\x1b\\'
+cap = b''.join(b'\x1b]8;;https://cap.example/%d\x1b\\' % i for i in range(1024))
+cap_bad = b'\x1b]8;;https://cap.example/1024\x1b\\CAP\x1b]8;;\x1b\\'
+cap_ok = b'\x1b]8;;https://cap.example/0\x1b\\DUP\x1b]8;;\x1b\\'
 data = (
     b'\x1b[H\x1b[2J' +
-    open1 + b'LINK1' + close + b' plain\r\n' +
+    open1 + b'https://text.example/visible' + close + b' plain\r\n' +
     open2 + b'LINK2' + close + b'\r\n' +
     bad + b'BAD' + close + b'\r\n' +
-    b'plain2\r\n'
+    b'plain2\r\n' +
+    b'\x1b[5;1H' + open3 + b'OVER' + close + b'\x1b[5;1HX' +
+    b'\x1b[6;1H' + open4 + b'ERASE' + close + b'\x1b[6;1H\x1b[5X' +
+    b'\x1b[7;1H' + open5 + b'W' * 60 + b'R' + close +
+    cap + b'\x1b]8;;\x1b\\' +
+    b'\x1b[10;1H' + cap_bad +
+    b'\x1b[11;1H' + cap_ok
 )
 os.write(1, data)
 open(ready, 'w').close()
@@ -132,13 +163,32 @@ click_cell 1 1
 wait_open 'http://example.org/bel'
 
 # Closing OSC 8 must clear the active link on the same line.
-expect_closed click_cell 0 7
+expect_closed click_cell 0 30
 
 # Non-http(s) schemes are ignored.
 expect_closed click_cell 2 1
 
 # Plain text has no link.
 expect_closed click_cell 3 1
+# Overwritten cell loses its link; remaining cells keep it.
+expect_closed click_cell 4 0
+rm -f "$WORK/opened"
+click_cell 4 1
+wait_open 'https://overwrite.example/'
+# Erased cells lose their link.
+expect_closed click_cell 5 1
+# A wrapped link survives across both display rows.
+rm -f "$WORK/opened"
+click_cell 6 1
+wait_open 'https://wrap.example/'
+rm -f "$WORK/opened"
+click_cell 7 0
+wait_open 'https://wrap.example/'
+# The 1024-link cap rejects new URIs but duplicate existing URIs still work.
+expect_closed click_cell 9 1
+rm -f "$WORK/opened"
+click_cell 10 1
+wait_open 'https://cap.example/0'
 
 # Vi mode Enter opens the OSC 8 link under the cursor.
 rm -f "$WORK/opened"

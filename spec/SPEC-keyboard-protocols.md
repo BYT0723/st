@@ -1,6 +1,6 @@
 # Spec Delta: Keyboard Input Protocols — V3
 
-Status: proposed
+Status: implemented
 
 Source spec: `spec/SPEC-terminal-protocols.md`
 

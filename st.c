@@ -157,6 +157,7 @@ typedef struct {
   int narg; /* nb of args */
   char mode[2];
   int carg[ESC_ARG_SIZ][CAR_PER_ARG]; /* colon args */
+  int invalid;
 } CSIEscape;
 
 /* STR Escape sequence structs */
@@ -643,8 +644,8 @@ void selsnap(int *x, int *y, int direction) {
 
 char *getsel(void) {
   char *str, *ptr;
-  int y, bufsize, lastx, linelen;
-  const Glyph *gp, *last;
+  int y, bufsize, lastx, linelen, start, end, last, i;
+  const Glyph *gp;
 
   if (sel.ob.x == -1)
     return NULL;
@@ -660,17 +661,19 @@ char *getsel(void) {
     }
 
     if (sel.type == SEL_RECTANGULAR) {
-      gp = &TLINE(y)[sel.nb.x];
+      start = sel.nb.x;
       lastx = sel.ne.x;
     } else {
-      gp = &TLINE(y)[sel.nb.y == y ? sel.nb.x : 0];
+      start = sel.nb.y == y ? sel.nb.x : 0;
       lastx = (sel.ne.y == y) ? sel.ne.x : term.col - 1;
     }
-    last = &TLINE(y)[MIN(lastx, linelen - 1)];
-    while (last >= gp && last->u == ' ')
+    end = MIN(lastx, linelen - 1);
+    last = end;
+    while (last >= start && TLINE(y)[last].u == ' ')
       --last;
 
-    for (; gp <= last; ++gp) {
+    for (i = start; i <= last; i++) {
+      gp = &TLINE(y)[i];
       if (gp->mode & ATTR_WDUMMY)
         continue;
 
@@ -687,7 +690,8 @@ char *getsel(void) {
      * FIXME: Fix the computer world.
      */
     if ((y < sel.ne.y || lastx >= linelen) &&
-        (!(last->mode & ATTR_WRAP) || sel.type == SEL_RECTANGULAR))
+        (!(end >= start && (TLINE(y)[end].mode & ATTR_WRAP)) ||
+         sel.type == SEL_RECTANGULAR))
       *ptr++ = '\n';
   }
   *ptr = 0;
@@ -1236,7 +1240,8 @@ void kscrollup(const Arg *a) {
   if (n < 0)
     n = term.row + n;
 
-  if (term.scr <= HISTSIZE - n) {
+  n = MIN(n, histcount - term.scr);
+  if (n > 0) {
     term.scr += n;
     selscroll(0, n);
     tfulldirt();
@@ -1248,6 +1253,8 @@ void tscrolldown(int orig, int n, int copyhist) {
   Line temp;
 
   LIMIT(n, 0, term.bot - orig + 1);
+  if (n <= 0)
+    return;
   if (n > 0) {
     if (copyhist) {
       int hi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
@@ -1290,6 +1297,8 @@ void tscrollup(int orig, int n, int copyhist) {
   Line temp;
 
   LIMIT(n, 0, term.bot - orig + 1);
+  if (n <= 0)
+    return;
   if (n > 0) {
     if (copyhist) {
       int hi = (term.histi + 1) % HISTSIZE;
@@ -1311,11 +1320,10 @@ void tscrollup(int orig, int n, int copyhist) {
     term.line[orig] = temp;
     if (histcount < HISTSIZE)
       histcount++;
+    if (term.scr > 0 && term.scr < HISTSIZE)
+      term.scr = MIN(term.scr + n, HISTSIZE - 1);
   }
   vi.matches_valid = 0;
-
-  if (term.scr > 0 && term.scr < HISTSIZE)
-    term.scr = MIN(term.scr + n, HISTSIZE - 1);
 
   tclearregion(0, orig, term.col - 1, orig + n - 1);
   tsetdirt(orig + n, term.bot);
@@ -1386,6 +1394,7 @@ void csiparse(void) {
   csiescseq.narg = 0;
   csiescseq.priv = 0;
   csiescseq.prefix = 0;
+  csiescseq.invalid = 0;
   if (*p == '?' || *p == '>' || *p == '=' || *p == '<') {
     csiescseq.prefix = *p;
     csiescseq.priv = (*p == '?');
@@ -1398,8 +1407,10 @@ void csiparse(void) {
     v = strtol(p, &np, 10);
     if (np == p)
       v = 0;
-    if (v == LONG_MAX || v == LONG_MIN)
-      v = -1;
+    if (v < 0 || v > INT_MAX || v == LONG_MAX || v == LONG_MIN) {
+      csiescseq.invalid = 1;
+      v = 0;
+    }
     csiescseq.arg[csiescseq.narg++] = v;
     p = np;
     readcolonargs(&p, csiescseq.narg - 1, csiescseq.carg);
@@ -1637,6 +1648,8 @@ int32_t tdefcolor(const int *attr, int *npar, int l) {
   int32_t idx = -1;
   uint r, g, b;
 
+  if (*npar + 1 >= l)
+    return idx;
   switch (attr[*npar + 1]) {
   case 2: /* direct color in RGB space */
     if (*npar + 4 >= l) {
@@ -1763,10 +1776,21 @@ void tsetattr(const int *attr, int l) {
       term.c.attr.bg = defaultbg;
       break;
     case 58:
-      term.c.attr.ucolor[0] = csiescseq.carg[i][1];
-      term.c.attr.ucolor[1] = csiescseq.carg[i][2];
-      term.c.attr.ucolor[2] = csiescseq.carg[i][3];
-      term.c.attr.mode ^= ATTR_DIRTYUNDERLINE;
+      if (csiescseq.carg[i][0] == 5 &&
+          BETWEEN(csiescseq.carg[i][1], 0, 255)) {
+        term.c.attr.ucolor[0] = csiescseq.carg[i][1];
+        term.c.attr.ucolor[1] = -1;
+        term.c.attr.ucolor[2] = -1;
+        term.c.attr.mode ^= ATTR_DIRTYUNDERLINE;
+      } else if (csiescseq.carg[i][0] == 2 &&
+                 BETWEEN(csiescseq.carg[i][1], 0, 255) &&
+                 BETWEEN(csiescseq.carg[i][2], 0, 255) &&
+                 BETWEEN(csiescseq.carg[i][3], 0, 255)) {
+        term.c.attr.ucolor[0] = csiescseq.carg[i][1];
+        term.c.attr.ucolor[1] = csiescseq.carg[i][2];
+        term.c.attr.ucolor[2] = csiescseq.carg[i][3];
+        term.c.attr.mode ^= ATTR_DIRTYUNDERLINE;
+      }
       break;
     case 59:
       term.c.attr.ucolor[0] = -1;
@@ -2000,6 +2024,8 @@ void csihandle(void) {
   char buf[40];
   int len;
 
+  if (csiescseq.invalid)
+    return;
   if (csiescseq.prefix == '>') {
     char mode = csiescseq.mode[0];
     if (mode != 'c' && mode != 'q' && mode != 'm' && mode != 'u')
@@ -2990,7 +3016,8 @@ void tcontrolcode(uchar ascii) {
     /* FALLTHROUGH */
   case '\030': /* CAN */
     csireset();
-    break;
+    term.esc = 0;
+    return;
   case '\005': /* ENQ (IGNORED) */
   case '\000': /* NUL (IGNORED) */
   case '\021': /* XON (IGNORED) */
@@ -3032,9 +3059,16 @@ void tcontrolcode(uchar ascii) {
   case 0x9a: /* DECID -- Identify Terminal */
     ttywrite(vtiden, strlen(vtiden), 0);
     break;
-  case 0x9b: /* TODO: CSI */
-  case 0x9c: /* TODO: ST */
-    break;
+  case 0x9b: /* CSI */
+    csireset();
+    term.esc = ESC_START | ESC_CSI;
+    return;
+  case 0x9c: /* ST */
+    if (term.esc & ESC_STR_END) {
+      strhandle();
+      term.esc &= ~(ESC_STR_END | ESC_STR);
+    }
+    return;
   case 0x90: /* DCS -- Device Control String */
   case 0x9d: /* OSC -- Operating System Command */
   case 0x9e: /* PM -- Privacy Message */
@@ -3094,7 +3128,7 @@ int eschandle(uchar ascii) {
     break;
   case 'M': /* RI -- Reverse index */
     if (term.c.y == term.top) {
-      tscrolldown(term.top, 1, 1);
+      tscrolldown(term.top, 1, 0);
     } else {
       tmoveto(term.c.x, term.c.y - 1);
     }
@@ -3230,7 +3264,10 @@ check_control_code:
     selclear();
 
   if (IS_SET(MODE_WRAP) && (term.c.state & CURSOR_WRAPNEXT)) {
-    term.line[term.c.y][term.c.x].mode |= ATTR_WRAP;
+    int wx = term.c.x;
+    if ((term.line[term.c.y][wx].mode & ATTR_WIDE) && wx + 1 < term.col)
+      wx++;
+    term.line[term.c.y][wx].mode |= ATTR_WRAP;
     tnewline(1);
   }
 
@@ -3290,6 +3327,10 @@ void tresize(int col, int row) {
   if (col < 1 || row < 1) {
     fprintf(stderr, "tresize: error resizing to %dx%d\n", col, row);
     return;
+  }
+  if (term.row > 0 && (col != term.col || row != term.row)) {
+    selclear();
+    vi.sel_active = 0;
   }
   shrunk = col < term.col;
 
@@ -3352,8 +3393,17 @@ void tresize(int col, int row) {
   /* update terminal size */
   term.col = col;
   term.row = row;
+  LIMIT(vi.gx, 0, term.col - 1);
+  LIMIT(vi.gy, HISTSIZE - histcount, HISTSIZE + term.row - 1);
+  LIMIT(vi.sel_gx, 0, term.col - 1);
+  LIMIT(vi.sel_gy, HISTSIZE - histcount, HISTSIZE + term.row - 1);
+  LIMIT(vi.saved_gx, 0, term.col - 1);
+  LIMIT(vi.saved_gy, HISTSIZE - histcount, HISTSIZE + term.row - 1);
+  LIMIT(vi.saved_scr, 0, histcount);
+  LIMIT(term.scr, 0, histcount);
+  vi.matches_valid = 0;
+  vi.active_match = -1;
   if (shrunk) {
-    vi.matches_valid = 0;
     for (i = 0; i < minrow; i++) {
       if (term.line[i][col - 1].mode & ATTR_WIDE)
         tblankcell(&term.line[i][col - 1], &term.c.attr);
@@ -3505,16 +3555,15 @@ void copyurl(const Arg *arg) {
 
   int i = 0, row = 0, /* row of current URL */
       col = 0,        /* column of current URL start */
-      startrow = 0,   /* row of last occurrence */
       colend = 0,     /* column of last occurrence */
       passes = 0;     /* how many rows have been scanned */
 
-  char *linestr = calloc(term.col + 1, sizeof(Rune));
-  char *c = NULL, *match = NULL;
+  char *linestr = xmalloc((size_t)term.col * UTF_SIZ + 1);
+  int *colmap = xmalloc(((size_t)term.col * UTF_SIZ + 1) * sizeof(int));
+  char *match = NULL;
 
   row = (sel.ob.x >= 0 && sel.nb.y > 0) ? sel.nb.y : term.bot;
   LIMIT(row, term.top, term.bot);
-  startrow = row;
 
   colend = (sel.ob.x >= 0 && sel.nb.y > 0) ? sel.nb.x : term.col;
   LIMIT(colend, 0, term.col);
@@ -3527,10 +3576,23 @@ void copyurl(const Arg *arg) {
     /* Read in each column of every row until
     ** we hit previous occurrence of URL
     */
-    for (col = 0, i = 0; col < colend; ++col, ++i) {
-      linestr[i] = term.line[row][col].u;
+    for (col = 0, i = 0; col < colend; ++col) {
+      Rune u;
+      char tmp[UTF_SIZ];
+      size_t n, j;
+
+      if (term.line[row][col].mode & ATTR_WDUMMY)
+        continue;
+      u = term.line[row][col].u ? term.line[row][col].u : ' ';
+      n = utf8encode(u, tmp);
+      for (j = 0; j < n; j++) {
+        linestr[i] = tmp[j];
+        colmap[i] = col;
+        i++;
+      }
     }
-    linestr[term.col] = '\0';
+    linestr[i] = '\0';
+    colmap[i] = colend;
 
     if ((match = findlastany(linestr, URLSTRINGS,
                              sizeof(URLSTRINGS) / sizeof(URLSTRINGS[0]))))
@@ -3544,24 +3606,26 @@ void copyurl(const Arg *arg) {
   };
 
   if (match) {
+    size_t startoff = (size_t)(match - linestr);
+    size_t endoff = startoff;
+    int startcol, endcol;
+
+    while (linestr[endoff] && strchr(URLCHARS, linestr[endoff]))
+      endoff++;
+    startcol = colmap[startoff];
+    endcol = colmap[endoff - 1];
+
     /* must happen before trim */
     selclear();
-    sel.ob.x = strlen(linestr) - strlen(match);
-
-    /* trim the rest of the line from the url match */
-    for (c = match; *c != '\0'; ++c)
-      if (!strchr(URLCHARS, *c)) {
-        *c = '\0';
-        break;
-      }
+    sel.ob.x = startcol;
 
     /* highlight selection by inverting terminal colors */
-    tsetcolor(row, sel.ob.x, sel.ob.x + strlen(match), defaultbg, defaultfg);
+    tsetcolor(row, startcol, endcol + 1, defaultbg, defaultfg);
 
     /* select and copy */
     sel.mode = 1;
     sel.type = SEL_REGULAR;
-    sel.oe.x = sel.ob.x + strlen(match) - 1;
+    sel.oe.x = endcol;
     sel.ob.y = sel.oe.y = row;
     selnormalize();
     tsetdirt(sel.nb.y, sel.ne.y);
@@ -3569,6 +3633,7 @@ void copyurl(const Arg *arg) {
     xclipcopy();
   }
 
+  free(colmap);
   free(linestr);
 }
 
@@ -3721,6 +3786,8 @@ static Line vigline(int g) {
     g = 0;
   if (g < HISTSIZE)
     return term.hist[(term.histi + 1 + g) % HISTSIZE];
+  if (g - HISTSIZE >= term.row)
+    g = HISTSIZE + term.row - 1;
   return term.line[g - HISTSIZE];
 }
 
@@ -4586,8 +4653,8 @@ void openurl(const char *url) {
 static void viopenurl(void) {
   Line l = vigline(vi.gy);
   int len = vilinelen_global(vi.gy);
-  char *str = xmalloc(len * UTF_SIZ + 1);
-  int *cols = xmalloc((len * UTF_SIZ + 1) * sizeof(int));
+  char *str;
+  int *cols;
   size_t slen = 0;
   int x;
   static char URLCHARS[] =
@@ -4605,6 +4672,8 @@ static void viopenurl(void) {
     }
   }
 
+  str = xmalloc(len * UTF_SIZ + 1);
+  cols = xmalloc((len * UTF_SIZ + 1) * sizeof(int));
   for (x = 0; x < len; x++) {
     Rune u;
     char tmp[UTF_SIZ];

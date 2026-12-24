@@ -6,7 +6,7 @@
 # Run: ./tests/damage-redraw-check.sh [display]
 set -eu
 
-DISPLAY_NUM=${1:-:86}
+DISPLAY_NUM=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
 
@@ -27,13 +27,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-DISPLAY=$DISPLAY_NUM
-export DISPLAY
-Xvfb "$DISPLAY_NUM" -screen 0 1024x768x24 -nolisten tcp -noreset \
-  >"$WORK/xvfb.log" 2>&1 &
-XVFBPID=$!
+if [ -n "$DISPLAY_NUM" ]; then
+  DISPLAY=$DISPLAY_NUM
+  export DISPLAY
+  Xvfb "$DISPLAY_NUM" -screen 0 1024x768x24 -nolisten tcp -noreset \
+    >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+else
+  : >"$WORK/display"
+  Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -noreset \
+    3>"$WORK/display" >"$WORK/xvfb.log" 2>&1 &
+  XVFBPID=$!
+  i=0
+  while [ ! -s "$WORK/display" ]; do
+    kill -0 "$XVFBPID" 2>/dev/null ||
+      { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
+    sleep 0.1
+  done
+  DISPLAY=":$(cat "$WORK/display")"
+  export DISPLAY
+fi
 i=0
 until xrdb -query >/dev/null 2>&1; do
+  kill -0 "$XVFBPID" 2>/dev/null ||
+    { echo "FAIL: Xvfb exited"; cat "$WORK/xvfb.log"; exit 1; }
   i=$((i + 1))
   [ "$i" -lt 50 ] || { echo "FAIL: Xvfb did not start"; cat "$WORK/xvfb.log"; exit 1; }
   sleep 0.1
@@ -179,8 +198,12 @@ d.sync()
 time.sleep(0.15)
 
 second = w.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xffffffff).data
-if first != second:
-    diffs = [i for i in range(1, min(len(first), len(second))) if first[i] != second[i]]
+if len(first) != len(second):
+    print('FAIL: partial and full image sizes differ: %d != %d' %
+          (len(first), len(second)))
+    sys.exit(1)
+diffs = [i for i in range(len(first)) if first[i] != second[i]]
+if diffs:
     i = diffs[0] - (diffs[0] % 4)
     print('FAIL: partial and full redraw differ at pixel (%d,%d): %r != %r' %
           ((i // 4) % g.width, (i // 4) // g.width,

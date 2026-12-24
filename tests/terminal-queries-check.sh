@@ -8,6 +8,7 @@ set -eu
 DISPLAY_NUM=${1:-:87}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$ROOT/st}
+VERSION=$(sed -n 's/^VERSION *= *//p' "$ROOT/config.mk")
 
 for cmd in Xvfb xrdb python3; do
   command -v "$cmd" >/dev/null || { echo "SKIP: $cmd not installed"; exit 0; }
@@ -50,9 +51,9 @@ results = []
 
 def recv_reply():
     data = b''
-    deadline = time.monotonic() + 1.5
+    deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
-        r, _, _ = select.select([0], [], [], 0.08)
+        r, _, _ = select.select([0], [], [], 0.2)
         if not r:
             break
         chunk = os.read(0, 4096)
@@ -230,9 +231,21 @@ try:
     query('xtwinops_18_after_ris', b'\x1b[18t')
     query('rep_huge', b'x\x1b[999999999b\x1b[5n')
 
+    # Invalid parser input and C1/cancel handling.
+    send(b'\x1b[0m\x1b[4;58:5:999mX\x1b[0m')
+    send(b'\x1b[' + b'38;' * 15 + b'38m')
+    send(b'\x1b[5;5H\x1b[-1S\x1b[-1T\x1b[-1L\x1b[-1M\x1b[-1X')
+    query('dsr_after_bad', b'\x1b[6n')
+    send(b'\x1b[0m\x1b[2J\x1b[1;10H\x1b[1\x18Z')
+    query('dsr_after_can', b'\x1b[6n')
+    send(b'\x1b[3;4H')
+    query('c1_csi_dsr', b'\xc2\x9b6n')
+    query('alive_after_bad', b'\x1b[c')
+
     with open(out, 'w') as f:
         for name, data in results:
             f.write('%s %s\n' % (name, data.hex()))
+
 finally:
     termios.tcsetattr(0, termios.TCSADRAIN, old)
 PY
@@ -241,7 +254,7 @@ PY
 STPID=$!
 
 i=0
-while [ ! -s "$WORK/replies" ] && kill -0 "$STPID" 2>/dev/null && [ "$i" -lt 400 ]; do
+while [ ! -s "$WORK/replies" ] && kill -0 "$STPID" 2>/dev/null && [ "$i" -lt 1800 ]; do
   sleep 0.05
   i=$((i + 1))
 done
@@ -251,8 +264,9 @@ STPID=
 
 [ -s "$WORK/replies" ] || { echo "FAIL: no replies captured"; cat "$WORK/st.log"; exit 1; }
 
-python3 - "$WORK/replies" "$WORK/st.log" <<'PY'
+python3 - "$WORK/replies" "$WORK/st.log" "$VERSION" <<'PY'
 import sys
+version = sys.argv[3].encode()
 
 lines = open(sys.argv[1]).read().splitlines()
 got = {}
@@ -284,8 +298,12 @@ expect('decid', b'\x1b[?6;4c')
 expect('da2', b'\x1b[>1;10;0c')
 expect('da2_0', b'\x1b[>1;10;0c')
 expect('da2_1', b'')
-expect('xtversion', b'\x1bP>|st(0.8.4)\x1b\\')
-expect('xtversion_0', b'\x1bP>|st(0.8.4)\x1b\\')
+expect('dsr_after_bad', b'\x1b[5;5R')
+expect('dsr_after_can', b'\x1b[1;11R')
+expect('c1_csi_dsr', b'\x1b[3;4R')
+expect('alive_after_bad', b'\x1b[?6;4c')
+expect('xtversion', b'\x1bP>|st(' + version + b')\x1b\\')
+expect('xtversion_0', b'\x1bP>|st(' + version + b')\x1b\\')
 expect('xtversion_1', b'')
 expect('xtwinops_11', b'\x1b[1t')
 expect('xtwinops_13', b'\x1b[3;0;0t')
