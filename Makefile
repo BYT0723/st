@@ -49,8 +49,24 @@ install: st
 	sed "s/VERSION/$(VERSION)/g" < st.1 > $(DESTDIR)$(MANPREFIX)/man1/st.1
 	chmod 644 $(DESTDIR)$(MANPREFIX)/man1/st.1
 	mkdir -p $(DESTDIR)$(PREFIX)/share/terminfo
-	tic -sx -o $(DESTDIR)$(PREFIX)/share/terminfo st.info
-	@echo Please see the README file regarding the terminfo entry of st.
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/st-install.XXXXXX") || exit 1; \
+	trap 'rm -rf "$$tmp"' 0 1 2 15; \
+	sed -n '1,/^#include "config.h"/p' x.c > "$$tmp/probe.c" || exit 1; \
+	printf '%s\n' 'int main(void) { return !(osc52 == OSC52_ONLY_COPY || osc52 == OSC52_COPY_PASTE); }' \
+		>> "$$tmp/probe.c"; \
+	if ! $(CC) -w -I. $(STCFLAGS) -O2 "$$tmp/probe.c" -o "$$tmp/probe.bin"; then \
+		echo "failed to build osc52 mode probe" >&2; exit 1; \
+	fi; \
+	if "$$tmp/probe.bin"; then \
+		tic -sx -o $(DESTDIR)$(PREFIX)/share/terminfo st.info; \
+	else \
+		rc=$$?; \
+		if [ "$$rc" -ne 1 ]; then \
+			echo "failed to run osc52 mode probe" >&2; exit 1; \
+		fi; \
+		sed '/^[[:space:]]*Ms=/d' st.info | \
+			tic -sx -o $(DESTDIR)$(PREFIX)/share/terminfo -; \
+	fi
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/st

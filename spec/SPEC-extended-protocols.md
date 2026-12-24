@@ -22,7 +22,7 @@ minimal architecture and avoiding speculative UI features.
 - `CSI > q` (`XTVERSION`) and all `CSI ... t` (`XTWINOPS`) are ignored/unknown.
 - `DECRQSS` supports only SGR (`m`), scroll region (`r`) and cursor style (`SP q`).
 - `XTGETTCAP` serves a small static table (`TN`, `Co`/`colors`, `RGB`/`Tc`, `cols`,
-  `lines`, `Ms`, `Se`, `Ss`).
+  `lines`, `Ms` when writes are enabled, `Se`, `Ss`).
 - `OSC 10/11` are query-only (`?`). `OSC 12` is unsupported. `OSC 7`, `OSC 133`,
   `OSC 9;4`, `OSC 22` are unsupported and fall through to the unknown-OSC stderr path.
 - Cursor color uses the configured `defaultcs` palette entry but cannot be changed at
@@ -102,7 +102,7 @@ Extend the static table (no system terminfo lookup) with values matching this fo
 | `lines` | current `term.row` (decimal) |
 | `Smulx` | `\033[4:%p1%dm` |
 | `Setulc` | `\033[58:2::%p1%d:%p2%d:%p3%dm` |
-| `Ms` | `\033]52;%p1%s;%p2%s\007` |
+| `Ms` | `\033]52;%p1%s;%p2%s\007` (only when writes are enabled) |
 | `Se` | `\033[2 q` |
 | `Ss` | `\033[%p1%d q` |
 | `kmous` | `\033[M` |
@@ -113,7 +113,8 @@ Extend the static table (no system terminfo lookup) with values matching this fo
 - Existing per-name response behavior is preserved: one DCS reply per requested name;
   known names reply `DCS 1 + r <hexname>=<hexvalue> ST` (uppercase hex, empty value for
   booleans); unknown valid name replies `DCS 0 + r <hexname> ST`; malformed hex or list
-  framing replies `DCS 0 + r ST`.
+  framing replies `DCS 0 + r ST`. `Ms` succeeds only when `osc52` allows writes
+  (`OSC52_ONLY_COPY` or `OSC52_COPY_PASTE`).
 
 ### 5. OSC 7 — current working directory
 
@@ -202,11 +203,16 @@ Extend the static table (no system terminfo lookup) with values matching this fo
 - Writes update only the requested selection (no PRIMARY/CLIPBOARD mirroring).
   Reads are bounded to 16 MiB including INCR transfers and reply with
   `ESC ] 52 ; <selector> ; <base64> BEL`; refused or oversized reads reply empty.
+  Reads time out after 2 seconds without selection progress, reply empty, and
+  ignore late selection replies; read progress refreshes the timeout.
   Writes are limited by the 16 MiB `STR_BUF_MAX` parser buffer (about 12 MiB of
   decoded data); oversized OSC strings are dropped and reported on stderr.
 - Focus loss drops writes and queries. Existing Vi/mouse copy paths are unchanged.
+- `make install` and XTGETTCAP advertise `Ms` only when `osc52` allows writes;
+  for other modes `make install` omits `Ms` while keeping `Sxl`.
 - `tests/osc52-check.sh` covers all four modes, default mode, focus gating,
-  selection targeting, reads, 5 MiB transfers, and oversized sequence diagnostics;
+  selection targeting, reads, 5 MiB transfers, oversized sequence diagnostics,
+  read timeouts with late replies, conditional `Ms`, and install terminfo;
   `tests/*.sh` all PASS.
 
 ## Boundaries

@@ -28,6 +28,11 @@ the st terminfo entry with the following command:
 
     mkdir -p ~/.terminfo && tic -sx -o ~/.terminfo st.info
 
+When OSC 52 writes are disabled (`osc52` set to `OSC52_DISABLED` or
+`OSC52_ONLY_PASTE`), omit the `Ms` capability when compiling the entry:
+
+    mkdir -p ~/.terminfo && sed '/^[[:space:]]*Ms=/d' st.info | tic -sx -o ~/.terminfo -
+
 See the man page for additional details.
 
 Credits

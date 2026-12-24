@@ -39,7 +39,6 @@
 #define ESC_ARG_SIZ 16
 #define CAR_PER_ARG 4
 #define STR_BUF_SIZ ESC_BUF_SIZ
-#define STR_BUF_MAX (16 * 1024 * 1024)
 #define STR_ARG_SIZ ESC_ARG_SIZ
 #define HISTSIZE 10000
 
@@ -2586,7 +2585,8 @@ static void xtgettcap(const char *s, size_t len) {
     } else if (!strcmp(name, "lines")) {
       snprintf(num, sizeof(num), "%d", term.row);
       value = num;
-    } else if (!strcmp(name, "Ms"))
+    } else if (!strcmp(name, "Ms") &&
+               (osc52 == OSC52_ONLY_COPY || osc52 == OSC52_COPY_PASTE))
       value = "\033]52;%p1%s;%p2%s\007";
     else if (!strcmp(name, "Se"))
       value = "\033[2 q";

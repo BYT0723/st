@@ -71,7 +71,8 @@ until xrdb -query >/dev/null 2>&1; do
 done
 
 mkdir -p "$WORK/src"
-cp "$ROOT/Makefile" "$ROOT/config.mk" "$ROOT"/*.c "$ROOT"/*.h "$WORK/src/"
+cp "$ROOT/Makefile" "$ROOT/config.mk" "$ROOT"/*.c "$ROOT"/*.h \
+	"$ROOT/st.1" "$ROOT/st.info" "$WORK/src/"
 cp -R "$ROOT/colorschemes" "$WORK/src/"
 
 cat >"$WORK/probe.py" <<'PY'
@@ -118,15 +119,22 @@ def drain_input(delay=0.05):
             return
 
 
+read_buf = b""
+
+
 def read_reply(timeout=0.5):
-    buf = b""
+    global read_buf
     deadline = time.monotonic() + timeout
     while True:
-        idx = buf.find(b"\x1b]52;")
-        if idx >= 0:
-            end = buf.find(b"\x07", idx + 5)
+        idx = read_buf.find(b"\x1b]52;")
+        if idx > 0:
+            raise AssertionError("unexpected terminal input before OSC 52 reply: %r" %
+                                 read_buf[:80])
+        if idx == 0:
+            end = read_buf.find(b"\x07", 5)
             if end >= 0:
-                body = buf[idx + 5:end].decode("ascii")
+                body = read_buf[5:end].decode("ascii")
+                read_buf = read_buf[end + 1:]
                 sel, b64 = body.split(";", 1)
                 return (sel, base64.b64decode(b64, validate=True))
         rem = deadline - time.monotonic()
@@ -138,11 +146,11 @@ def read_reply(timeout=0.5):
         chunk = os.read(0, 65536)
         if not chunk:
             break
-        buf += chunk
-    if b"\x1b]52;" in buf:
+        read_buf += chunk
+    if b"\x1b]52;" in read_buf:
         raise AssertionError("incomplete OSC 52 reply")
-    if buf:
-        raise AssertionError("unexpected terminal input: %r" % buf[:80])
+    if read_buf:
+        raise AssertionError("unexpected terminal input: %r" % read_buf[:80])
     return None
 
 
@@ -194,7 +202,61 @@ def write_osc(sel, data):
         view = view[os.write(1, view):]
 
 
+def query_xtgettcap(name_hex):
+    drain_input(0.05)
+    os.write(1, b"\x1bP+q" + name_hex + b"\x1b\\")
+    buf = b""
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        idx = buf.find(b"\x1bP")
+        if idx >= 0:
+            end = buf.find(b"\x1b\\", idx + 2)
+            if end >= 0:
+                return buf[idx:end + 2]
+        rem = deadline - time.monotonic()
+        r, _, _ = select.select([0], [], [], rem)
+        if not r:
+            break
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        buf += chunk
+    raise AssertionError("missing XTGETTCAP reply: %r" % buf[:80])
+
+
+def paste_shortcut(d):
+    ctrl = d.keysym_to_keycode(XK.string_to_keysym("Control_L"))
+    shift = d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+    v = d.keysym_to_keycode(XK.string_to_keysym("v"))
+    for mod in (ctrl, shift):
+        xtest.fake_input(d, X.KeyPress, mod)
+    xtest.fake_input(d, X.KeyPress, v)
+    xtest.fake_input(d, X.KeyRelease, v)
+    for mod in (shift, ctrl):
+        xtest.fake_input(d, X.KeyRelease, mod)
+    d.sync()
+
+
+def read_input(count, timeout=2.0):
+    data = b""
+    deadline = time.monotonic() + timeout
+    while len(data) < count:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        r, _, _ = select.select([0], [], [], rem)
+        if not r:
+            break
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
 def run_checks():
+    owner_path = os.path.join(os.path.dirname(os.path.abspath(result_path)),
+                              "owner.py")
     d = display.Display()
     win = d.create_resource_object("window", int(os.environ["WINDOWID"]))
     deadline = time.monotonic() + 2.0
@@ -214,6 +276,55 @@ def run_checks():
         time.sleep(0.2)
 
     focus_st()
+
+    if os.environ.get("OSC52_PROBE_TIMEOUT0"):
+        drain_input(0.05)
+        os.write(1, b"\x1b]52;c;?\x07\x1b]52;c;?\x07")
+        replies = [read_reply(2.0), read_reply(2.0)]
+        require(replies == [("c", b""), ("c", b"")],
+                "%s: back-to-back timeout replies %r" % (mode, replies))
+        return
+
+    ms_reply = query_xtgettcap(b"4D73")
+    if can_write:
+        expected_ms = (b"\x1bP1+r4D73=" +
+                       b"\x1b]52;%p1%s;%p2%s\x07".hex().upper().encode() +
+                       b"\x1b\\")
+        require(ms_reply == expected_ms,
+                "%s: XTGETTCAP Ms reply %r" % (mode, ms_reply))
+    else:
+        require(ms_reply == b"\x1bP0+r4D73\x1b\\",
+                "%s: XTGETTCAP Ms unexpectedly available: %r" %
+                (mode, ms_reply))
+
+    if mode == "OSC52_DISABLED":
+        paste_text = "paste-direct"
+        set_sel("clipboard", paste_text)
+        drain_input(0.05)
+        paste_shortcut(d)
+        got = read_input(len(paste_text))
+        require(got == paste_text.encode(),
+                "%s: direct paste produced %r" % (mode, got))
+
+        incr_text = "paste-incr-0123456789-abcdefghij"
+        owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", incr_text, "0",
+             "paste-incr"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            require(owner.stdout.readline().strip() == "READY",
+                    "%s: paste INCR owner did not start" % mode)
+            drain_input(0.05)
+            paste_shortcut(d)
+            got = read_input(len(incr_text), timeout=3.0)
+            require(got == incr_text.encode(),
+                    "%s: INCR paste produced %r" % (mode, got))
+        finally:
+            owner.terminate()
+            owner.wait(timeout=2)
+            owner.stdout.close()
 
     seed_clip = "clip-seed-" + mode
     seed_prim = "prim-seed-" + mode
@@ -352,8 +463,50 @@ def run_checks():
 
     if can_read:
         focus_st()
-        owner_path = os.path.join(os.path.dirname(os.path.abspath(result_path)),
-                                  "owner.py")
+        owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", "refused", "0.1",
+             "none"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            require(owner.stdout.readline().strip() == "READY",
+                    "%s: refusing selection owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(1.0)
+            require(reply == ("c", b""),
+                    "%s: refused OSC 52 read reply %r" % (mode, reply))
+        finally:
+            owner.terminate()
+            owner.wait(timeout=2)
+            owner.stdout.close()
+
+        owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", "parallel-paste", "0",
+             "pending-paste"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            require(owner.stdout.readline().strip() == "READY",
+                    "%s: parallel paste owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            time.sleep(0.1)
+            paste_shortcut(d)
+            got = read_input(len("parallel-paste"), timeout=2.0)
+            require(got == b"parallel-paste",
+                    "%s: paste dropped during pending OSC 52 read: %r" %
+                    (mode, got))
+            reply = read_reply(5.0)
+            require(reply == ("c", b""),
+                    "%s: pending OSC 52 read reply %r" % (mode, reply))
+        finally:
+            owner.terminate()
+            owner.wait(timeout=2)
+            owner.stdout.close()
+
         owner = subprocess.Popen(
             [sys.executable, owner_path, "primary", "race-primary", "0.6"],
             stdout=subprocess.PIPE,
@@ -374,16 +527,7 @@ def run_checks():
             drain_input(0.05)
             os.write(1, b"\x1b]52;p;?\x07")
             time.sleep(0.15)
-            ctrl = d.keysym_to_keycode(XK.string_to_keysym("Control_L"))
-            shift = d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
-            v = d.keysym_to_keycode(XK.string_to_keysym("v"))
-            for mod in (ctrl, shift):
-                xtest.fake_input(d, X.KeyPress, mod)
-            xtest.fake_input(d, X.KeyPress, v)
-            xtest.fake_input(d, X.KeyRelease, v)
-            for mod in (shift, ctrl):
-                xtest.fake_input(d, X.KeyRelease, mod)
-            d.sync()
+            paste_shortcut(d)
             reply = read_reply(2.0)
             require(reply == ("p", b"race-primary"),
                     "%s: OSC 52 read disrupted by failed paste: %r" %
@@ -392,6 +536,140 @@ def run_checks():
             owner.terminate()
             owner.wait(timeout=2)
             owner.stdout.close()
+
+        owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", "late-timeout", "3"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            require(owner.stdout.readline().strip() == "READY",
+                    "%s: late selection owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(5.0)
+            require(reply == ("c", b""),
+                    "%s: silent selection owner reply %r" % (mode, reply))
+            require(read_reply(2.0) is None,
+                    "%s: late selection response produced input" % mode)
+        finally:
+            owner.terminate()
+            owner.wait(timeout=2)
+            owner.stdout.close()
+
+        owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", "partial-incr", "0",
+             "stall-incr"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            require(owner.stdout.readline().strip() == "READY",
+                    "%s: partial INCR owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(5.0)
+            require(reply == ("c", b""),
+                    "%s: partial INCR timeout reply %r" % (mode, reply))
+        finally:
+            owner.terminate()
+            owner.wait(timeout=2)
+            owner.stdout.close()
+
+        old_owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", "stale-old", "3"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        new_owner = None
+        try:
+            require(old_owner.stdout.readline().strip() == "READY",
+                    "%s: stale selection owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(6.0)
+            require(reply == ("c", b""),
+                    "%s: stale selection owner timeout reply %r" % (mode, reply))
+            new_owner = subprocess.Popen(
+                [sys.executable, owner_path, "clipboard", "fresh-new", "1.4"],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            require(new_owner.stdout.readline().strip() == "READY",
+                    "%s: fresh selection owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(8.0)
+            require(reply == ("c", b"fresh-new"),
+                    "%s: late response contaminated next read: %r" %
+                    (mode, reply))
+        finally:
+            for proc in (new_owner, old_owner):
+                if proc is not None:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                    proc.stdout.close()
+
+        owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", "wrong-prop-late",
+             "3", "wrong-prop"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            require(owner.stdout.readline().strip() == "READY",
+                    "%s: wrong-property owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(5.0)
+            require(reply == ("c", b""),
+                    "%s: wrong-property timeout reply %r" % (mode, reply))
+            require(read_reply(2.0) is None,
+                    "%s: wrong-property response produced input" % mode)
+        finally:
+            owner.terminate()
+            owner.wait(timeout=2)
+            owner.stdout.close()
+
+        old_owner = subprocess.Popen(
+            [sys.executable, owner_path, "clipboard", "stale-none", "3",
+             "none"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        new_owner = None
+        try:
+            require(old_owner.stdout.readline().strip() == "READY",
+                    "%s: late-none owner did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(6.0)
+            require(reply == ("c", b""),
+                    "%s: late-none timeout reply %r" % (mode, reply))
+            new_owner = subprocess.Popen(
+                [sys.executable, owner_path, "clipboard", "fresh-after-none",
+                 "1.4"],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            require(new_owner.stdout.readline().strip() == "READY",
+                    "%s: fresh owner after none did not start" % mode)
+            drain_input(0.05)
+            os.write(1, b"\x1b]52;c;?\x07")
+            reply = read_reply(8.0)
+            require(reply == ("c", b"fresh-after-none"),
+                    "%s: late None response aborted next read: %r" %
+                    (mode, reply))
+        finally:
+            for proc in (new_owner, old_owner):
+                if proc is not None:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                    proc.stdout.close()
+
+        after_timeout = "after-timeout-" + mode
+        set_sel("clipboard", after_timeout)
+        query_sel("c", after_timeout, True)
 
 
 old_termios = termios.tcgetattr(0)
@@ -414,6 +692,7 @@ from Xlib import X, Xatom, display
 from Xlib.protocol import event
 
 name, text, delay = sys.argv[1], sys.argv[2], float(sys.argv[3])
+behavior = sys.argv[4] if len(sys.argv) > 4 else "normal"
 d = display.Display()
 screen = d.screen()
 win = screen.root.create_window(0, 0, 1, 1, 0, screen.root_depth, X.InputOutput)
@@ -422,34 +701,123 @@ win.set_selection_owner(sel, X.CurrentTime)
 d.sync()
 print("READY", flush=True)
 
+
+def send_notify(req, selection, target, prop, timestamp):
+    notified = event.SelectionNotify(
+        requestor=req,
+        selection=selection,
+        target=target,
+        property=prop,
+        time=timestamp,
+    )
+    d.send_event(req, notified, event_mask=0, propagate=False)
+    d.sync()
+
+
+state = None
 while True:
     e = d.next_event()
+    if behavior == "paste-incr" and e.type == X.PropertyNotify and state:
+        if (e.window == state["req"] and e.atom == state["prop"] and
+                e.state == X.PropertyDelete and not state["done"]):
+            data = state["data"]
+            if state["offset"] < len(data):
+                chunk = data[state["offset"]:state["offset"] + 4]
+                state["offset"] += len(chunk)
+                state["req"].change_property(
+                    state["prop"], state["target"], 8, chunk)
+            else:
+                state["req"].change_property(
+                    state["prop"], state["target"], 8, b"")
+                state["done"] = True
+            d.sync()
+        continue
     if e.type != X.SelectionRequest:
         continue
-    time.sleep(delay)
     prop = e.property or e.target
+    if behavior == "paste-incr":
+        req = e.requestor
+        try:
+            req.change_attributes(event_mask=X.PropertyChangeMask)
+            req.change_property(prop, d.intern_atom("INCR"), 32,
+                                [len(text.encode("utf-8"))])
+        except Exception:
+            prop = 0
+        send_notify(req, e.selection, e.target, prop, e.time)
+        if prop:
+            state = {
+                "req": req,
+                "prop": prop,
+                "target": e.target,
+                "data": text.encode("utf-8"),
+                "offset": 0,
+                "done": False,
+            }
+        continue
+    if behavior == "stall-incr":
+        try:
+            e.requestor.change_property(
+                prop, d.intern_atom("INCR"), 32, [len(text.encode("utf-8"))])
+        except Exception:
+            prop = 0
+        send_notify(e.requestor, e.selection, e.target, prop, e.time)
+        if prop:
+            time.sleep(0.2)
+            try:
+                e.requestor.change_property(
+                    prop, e.target, 8, text.encode("utf-8"))
+            except Exception:
+                pass
+            d.sync()
+        continue
+    if behavior == "pending-paste":
+        if e.property != e.selection:
+            continue
+        prop = e.property
+        try:
+            e.requestor.change_property(
+                prop, e.target, 8, text.encode("utf-8"))
+        except Exception:
+            prop = 0
+        send_notify(e.requestor, e.selection, e.target, prop, e.time)
+        continue
+    time.sleep(delay)
+    if behavior == "none":
+        send_notify(e.requestor, e.selection, e.target, 0, e.time)
+        continue
+    if behavior == "wrong-prop":
+        wrong = e.target
+        try:
+            e.requestor.change_property(
+                wrong, e.target, 8, text.encode("utf-8"))
+        except Exception:
+            wrong = 0
+        send_notify(e.requestor, e.selection, e.target, wrong, e.time)
+        continue
     try:
         e.requestor.change_property(prop, e.target, 8, text.encode("utf-8"))
     except Exception:
         prop = 0
-    notified = event.SelectionNotify(
-        requestor=e.requestor,
-        selection=e.selection,
-        target=e.target,
-        property=prop,
-        time=e.time,
-    )
-    d.send_event(e.requestor, notified, event_mask=0, propagate=False)
-    d.sync()
+    send_notify(e.requestor, e.selection, e.target, prop, e.time)
 PY
+
+if command -v tic >/dev/null 2>&1 && command -v infocmp >/dev/null 2>&1; then
+	CHECK_TERMINFO=1
+else
+	CHECK_TERMINFO=0
+fi
 
 for mode in OSC52_DISABLED OSC52_ONLY_COPY OSC52_ONLY_PASTE OSC52_COPY_PASTE; do
 	cp "$ROOT/config.h" "$WORK/src/config.h"
-	if [ "$mode" != OSC52_ONLY_COPY ]; then
-		sed -i "s/^enum osc52_mode osc52 = .*/enum osc52_mode osc52 = $mode;/" \
-			"$WORK/src/config.h"
-	fi
-	grep -q "enum osc52_mode osc52 = $mode;" "$WORK/src/config.h" || {
+	case "$mode" in
+	OSC52_ONLY_COPY) expr='(OSC52_ONLY_COPY)' ;;
+	OSC52_COPY_PASTE) expr='3' ;;
+	*) expr="$mode" ;;
+	esac
+	sed -i "s|^enum osc52_mode osc52 = .*|enum osc52_mode   osc52 = $expr; /* osc52 mode */|" \
+		"$WORK/src/config.h"
+	grep -Fq "enum osc52_mode   osc52 = $expr; /* osc52 mode */" \
+		"$WORK/src/config.h" || {
 		echo "FAIL: could not select $mode in config.h"
 		exit 1
 	}
@@ -461,7 +829,56 @@ for mode in OSC52_DISABLED OSC52_ONLY_COPY OSC52_ONLY_PASTE OSC52_COPY_PASTE; do
 		exit 1
 	fi
 	cp "$WORK/src/st" "$WORK/st-$mode"
+	if [ "$CHECK_TERMINFO" = 1 ]; then
+		dest="$WORK/dest-$mode"
+		rm -rf "$dest"
+		if ! make -C "$WORK/src" install DESTDIR="$dest" CFLAGS=-O0 \
+			>"$WORK/install-$mode.log" 2>&1; then
+			echo "FAIL: install $mode"
+			sed -n '1,100p' "$WORK/install-$mode.log"
+			exit 1
+		fi
+		ti="$dest/usr/local/share/terminfo"
+		if ! TERMINFO="$ti" infocmp -x st-256color \
+			>"$WORK/ti-$mode.out" 2>"$WORK/ti-$mode.err"; then
+			echo "FAIL: infocmp $mode"
+			cat "$WORK/ti-$mode.err"
+			exit 1
+		fi
+		grep -q 'Sxl' "$WORK/ti-$mode.out" || {
+			echo "FAIL: $mode terminfo lacks Sxl"
+			exit 1
+		}
+		if grep -q 'Ms=' "$WORK/ti-$mode.out"; then
+			have_ms=yes
+		else
+			have_ms=no
+		fi
+		case "$mode" in
+		OSC52_ONLY_COPY|OSC52_COPY_PASTE) want_ms=yes ;;
+		*) want_ms=no ;;
+		esac
+		if [ "$have_ms" != "$want_ms" ]; then
+			echo "FAIL: $mode terminfo Ms=$have_ms (want $want_ms)"
+			exit 1
+		fi
+	fi
 done
+
+t0src="$WORK/t0src"
+cp -R "$WORK/src" "$t0src"
+rm -f "$t0src/st" "$t0src"/*.o
+sed -i 's/^#define OSC52_TIMEOUT_MS 2000$/#define OSC52_TIMEOUT_MS 0/' "$t0src/x.c"
+grep -q '^#define OSC52_TIMEOUT_MS 0$' "$t0src/x.c" || {
+	echo "FAIL: could not set zero OSC52 timeout"
+	exit 1
+}
+if ! make -C "$t0src" >"$WORK/build-timeout0.log" 2>&1; then
+	echo "FAIL: build timeout0"
+	sed -n '1,100p' "$WORK/build-timeout0.log"
+	exit 1
+fi
+cp "$t0src/st" "$WORK/st-timeout0"
 
 for mode in OSC52_DISABLED OSC52_ONLY_COPY OSC52_ONLY_PASTE OSC52_COPY_PASTE; do
 	result="$WORK/result-$mode"
@@ -471,7 +888,7 @@ for mode in OSC52_DISABLED OSC52_ONLY_COPY OSC52_ONLY_PASTE OSC52_COPY_PASTE; do
 	STPID=$!
 	i=0
 	while [ ! -s "$result" ] && kill -0 "$STPID" 2>/dev/null &&
-		[ "$i" -lt 400 ]; do
+		[ "$i" -lt 1600 ]; do
 		sleep 0.05
 		i=$((i + 1))
 	done
@@ -500,5 +917,36 @@ for mode in OSC52_DISABLED OSC52_ONLY_COPY OSC52_ONLY_PASTE OSC52_COPY_PASTE; do
 		exit 1
 	fi
 done
+
+result="$WORK/result-timeout0"
+rm -f "$result"
+OSC52_PROBE_TIMEOUT0=1 "$WORK/st-timeout0" -T st-osc52 -g 80x24 \
+	-e python3 "$WORK/probe.py" OSC52_COPY_PASTE "$result" \
+	>"$WORK/st-timeout0.out" 2>"$WORK/st-timeout0.err" &
+STPID=$!
+i=0
+while [ ! -s "$result" ] && kill -0 "$STPID" 2>/dev/null &&
+	[ "$i" -lt 400 ]; do
+	sleep 0.05
+	i=$((i + 1))
+done
+if [ ! -s "$result" ]; then
+	echo "FAIL: timeout0 timed out"
+	cat "$WORK/st-timeout0.err"
+	exit 1
+fi
+echo "TIMEOUT0: $(cat "$result")"
+i=0
+while kill -0 "$STPID" 2>/dev/null && [ "$i" -lt 100 ]; do
+	sleep 0.02
+	i=$((i + 1))
+done
+kill "$STPID" 2>/dev/null || true
+wait "$STPID" 2>/dev/null || true
+STPID=
+if ! grep -q '^PASS ' "$result"; then
+	cat "$WORK/st-timeout0.err"
+	exit 1
+fi
 
 echo "PASS: osc52-check"
