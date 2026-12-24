@@ -16,10 +16,12 @@ done
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/st-keys.XXXXXX")
 STPID=
+GRABPID=
 XVFBPID=
 WID=
 cleanup() {
   [ -n "$STPID" ] && kill "$STPID" 2>/dev/null || true
+  [ -n "$GRABPID" ] && kill "$GRABPID" 2>/dev/null || true
   [ -n "$XVFBPID" ] && kill "$XVFBPID" 2>/dev/null || true
   rm -rf "$WORK"
 }
@@ -61,6 +63,33 @@ finally:
     termios.tcsetattr(0, termios.TCSANOW, old)
 PY
 
+cat >"$WORK/grab.py" <<'PY'
+import ctypes, os, sys, time
+ready, done = sys.argv[1], sys.argv[2]
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XGrabKeyboard.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
+    ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+x11.XGrabKeyboard.restype = ctypes.c_int
+x11.XUngrabKeyboard.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+d = x11.XOpenDisplay(None)
+root = x11.XDefaultRootWindow(d)
+if x11.XGrabKeyboard(d, root, 0, 1, 1, 0) != 0:
+    raise SystemExit("grab failed")
+x11.XSync(d, 0)
+open(ready, "w").close()
+while not os.path.exists(done):
+    time.sleep(0.01)
+x11.XUngrabKeyboard(d, 0)
+x11.XSync(d, 0)
+x11.XCloseDisplay(d)
+PY
+
 fail() { echo "FAIL: $*"; exit 1; }
 xdo() { xdotool "$@" 2>/dev/null; }
 hexof() { od -An -v -tx1 | tr -d ' \n'; }
@@ -90,6 +119,7 @@ launch() {
     i=$((i + 1))
   done
   [ -n "$WID" ] || fail "no window"
+  xdo windowfocus --sync "$WID"
   sleep 0.25
 }
 stop_st() {
@@ -101,6 +131,17 @@ stop_st() {
   WID=
 }
 clear_input() { : >"$WORK/input"; }
+grab_start() {
+  rm -f "$WORK/grabbed" "$WORK/release"
+  python3 "$WORK/grab.py" "$WORK/grabbed" "$WORK/release" &
+  GRABPID=$!
+  wait_file "$WORK/grabbed" || fail "grab helper did not start"
+}
+grab_stop() {
+  : >"$WORK/release"
+  wait "$GRABPID" || true
+  GRABPID=
+}
 hex_input() { hexof <"$WORK/input"; }
 wait_hex() {
   want=$1
@@ -113,7 +154,7 @@ wait_hex() {
   done
   fail "expected hex [$want], got [$(hex_input)]; stderr: $(cat "$WORK/st.log")"
 }
-key() { xdo key --window "$WID" "$1"; sleep 0.12; }
+key() { xdo key "$1"; sleep 0.12; }
 key_seq() {
   # Send one key event sequence and assert the exact resulting bytes.
   seq=$1
@@ -167,6 +208,11 @@ key_seq BackSpace '\177'
 key_seq shift+a 'A'
 key_seq a 'a'
 clear_input
+# xdotool --window uses XTest when its target is focused, and XTest drops a
+# second keydown for a held key. Move focus to PointerRoot so it uses
+# XSendEvent to exercise the repeat KeyPress path.
+xdo windowfocus 1
+sleep 0.05
 xdo keydown --window "$WID" Up
 sleep 0.05
 xdo keydown --window "$WID" Up
@@ -185,14 +231,14 @@ key_seq ctrl+shift+a '\033[57442;5u\033[57441;6u\033[97:65;6u'
 key_seq Return '\033[13u'
 key_seq BackSpace '\033[127u'
 clear_input
-xdo key --window "$WID" shift+Up
+xdo key shift+Up
 sleep 0.15
 wait_hex "$(hx '\033[57441;2u\033[1;2A')"
 clear_input
-xdo keydown --window "$WID" shift
+xdo keydown shift
 sleep 0.1
 wait_hex "$(hx '\033[57441;2u')"
-xdo keyup --window "$WID" shift
+xdo keyup shift
 sleep 0.1
 clear_input
 stop_st
@@ -201,20 +247,22 @@ stop_st
 launch "$(printf '\033[=3;1u')"
 sleep 0.1
 clear_input
-xdo keydown --window "$WID" ctrl
-xdo keydown --window "$WID" a
-xdo keyup --window "$WID" ctrl
-xdo keyup --window "$WID" a
+xdo keydown ctrl
+xdo keydown a
+xdo keyup ctrl
+xdo keyup a
 sleep 0.15
 wait_hex "$(hx '\033[97;5u\033[97;1:3u')"
 clear_input
-xdo keydown --window "$WID" ctrl
-xdo keydown --window "$WID" a
-xdo keyup --window "$WID" a
-xdo keyup --window "$WID" ctrl
+xdo keydown ctrl
+xdo keydown a
+xdo keyup a
+xdo keyup ctrl
 sleep 0.15
 wait_hex "$(hx '\033[97;5u\033[97;5:3u')"
 clear_input
+xdo windowfocus 1
+sleep 0.05
 xdo keydown --window "$WID" Up
 sleep 0.1
 xdo keydown --window "$WID" Up
@@ -224,8 +272,10 @@ sleep 0.15
 got=$(hex_input)
 want=$(hx '\033[A\033[1;1:2A\033[1;1:3A')
 [ "$got" = "$want" ] || fail "repeat event expected [$want], got [$got]"
+xdo windowfocus --sync "$WID"
+sleep 0.05
 clear_input
-xdo key --window "$WID" Return
+xdo key Return
 sleep 0.15
 wait_hex "$(hx '\r')"
 stop_st
@@ -234,9 +284,41 @@ stop_st
 launch "$(printf '\033[=11;1u')"
 sleep 0.1
 clear_input
-xdo key --window "$WID" Return
+xdo key Return
 sleep 0.15
 wait_hex "$(hx '\033[13u\033[13;1:3u')"
+clear_input
+xdo keydown Shift_L
+sleep 0.1
+xdo keydown Shift_R
+sleep 0.1
+xdo keyup Shift_L
+sleep 0.1
+xdo keyup Shift_R
+sleep 0.15
+wait_hex "$(hx '\033[57441;2u\033[57447;2u\033[57441;2:3u\033[57447;1:3u')"
+stop_st
+
+# A modifier release stolen by another client (e.g. WM shortcut grab) must not
+# leave that modifier stuck on later key events.
+launch "$(printf '\033[=3;1u')"
+sleep 0.1
+clear_input
+xdo keydown Super_L
+sleep 0.1
+grab_start
+xdo keyup Super_L
+sleep 0.1
+grab_stop
+sleep 0.1
+clear_input
+xdo key 3
+sleep 0.15
+wait_hex "$(hx '3')"
+clear_input
+xdo key 6
+sleep 0.15
+wait_hex "$(hx '6')"
 stop_st
 
 # --- Kitty serials (1+32) ---
@@ -244,10 +326,10 @@ launch "$(printf '\033[=33;1u')"
 sleep 0.1
 key_seq ctrl+a '\033[97;5;;1u'
 clear_input
-xdo key --window "$WID" Up
+xdo key Up
 wait_hex "$(hx '\033[1;1;;2A')"
 clear_input
-xdo key --window "$WID" shift+Up
+xdo key shift+Up
 wait_hex "$(hx '\033[1;2;;3A')"
 key_seq a 'a'
 stop_st

@@ -3331,34 +3331,33 @@ static unsigned int keymodbits(unsigned int state, int locks) {
   return mods;
 }
 
+static int othermodheld(KeyInfo *ki, KeyCode skip) {
+  char keys[32];
+  int i;
+
+  XQueryKeymap(xw.dpy, keys);
+  for (i = 0; i < KEYCODE_MAX; i++) {
+    KeyInfo info = {0};
+
+    if (i == skip || !(keys[i / 8] & (1 << (i % 8))))
+      continue;
+    if (funcinfo(&info, XkbKeycodeToKeysym(xw.dpy, i, 0, 0)) && info.is_mod &&
+        info.modbit == ki->modbit)
+      return 1;
+  }
+  return 0;
+}
+
 static unsigned int eventmodbits(XKeyEvent *e, KeyInfo *ki, int release,
                                  int locks) {
   unsigned int mods = keymodbits(e->state, locks);
-  int i, other = 0;
 
-  for (i = 0; i < KEYCODE_MAX; i++) {
-    if (!keydown[i] || !kinfo[i].active || !kinfo[i].is_mod ||
-        !kinfo[i].modbit)
-      continue;
-    if (!locks && (kinfo[i].modbit & (64 | 128)))
-      continue;
-    if (i == (int)e->keycode) {
-      if (!release)
-        mods |= (unsigned int)kinfo[i].modbit;
-      continue;
-    }
-    mods |= (unsigned int)kinfo[i].modbit;
-    if (kinfo[i].modbit == ki->modbit)
-      other = 1;
-  }
-  if (ki->is_mod && ki->modbit) {
-    if (!release)
-      return mods | (unsigned int)ki->modbit;
-    if (!other)
-      mods &= ~(unsigned int)ki->modbit;
-    else
-      mods |= (unsigned int)ki->modbit;
-  }
+  if (!ki->is_mod || !ki->modbit)
+    return mods;
+  if (!release)
+    return mods | (unsigned int)ki->modbit;
+  if ((mods & (unsigned int)ki->modbit) && !othermodheld(ki, e->keycode))
+    mods &= ~(unsigned int)ki->modbit;
   return mods;
 }
 
