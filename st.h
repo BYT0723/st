@@ -160,7 +160,14 @@ extern char *vtiden;
 extern char *vtid2;
 extern wchar_t *worddelimiters;
 extern int allowaltscreen;
-extern int allowwindowops;
+enum osc52_mode {
+  OSC52_DISABLED = 0,
+  OSC52_ONLY_COPY,
+  OSC52_ONLY_PASTE,
+  OSC52_COPY_PASTE
+};
+extern enum osc52_mode osc52;
+void osc52reply(char, const char *, size_t);
 extern char *termname;
 extern unsigned int tabspaces;
 extern unsigned int defaultfg;

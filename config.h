@@ -62,9 +62,12 @@ static unsigned int tripleclicktimeout = 600;
 /* alt screens */
 int allowaltscreen = 1;
 
-/* allow certain non-interactive (insecure) window operations such as:
-   setting the clipboard text */
-int allowwindowops = 0;
+/* OSC 52 clipboard handling (focused windows only):
+   OSC52_DISABLED: ignore OSC 52 escape sequences
+   OSC52_ONLY_COPY: allow writes, ignore reads
+   OSC52_ONLY_PASTE: allow reads, ignore writes
+   OSC52_COPY_PASTE: allow both reads and writes */
+enum osc52_mode osc52 = OSC52_ONLY_COPY;
 
 /*
  * draw latency range in ms - from new content/keypress/etc until drawing.

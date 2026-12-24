@@ -25,6 +25,8 @@ enum win_mode {
 
 void xbell(void);
 void xclipcopy(void);
+void xsetclipboard(char *);
+void xosc52read(char);
 void xdrawcursor(int, int, Glyph);
 void xdrawline(Line, int, int, int);
 void xfinishdraw(void);

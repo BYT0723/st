@@ -39,7 +39,7 @@
 #define ESC_ARG_SIZ 16
 #define CAR_PER_ARG 4
 #define STR_BUF_SIZ ESC_BUF_SIZ
-#define STR_BUF_MAX (4 * 1024 * 1024)
+#define STR_BUF_MAX (16 * 1024 * 1024)
 #define STR_ARG_SIZ ESC_ARG_SIZ
 #define HISTSIZE 10000
 
@@ -472,6 +472,35 @@ char *base64dec(const char *src) {
   }
   *dst = '\0';
   return result;
+}
+
+void osc52reply(char sel, const char *data, size_t len) {
+  static const char table[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  char header[16], out[4000];
+  size_t i, j, n, o;
+  int hn;
+
+  hn = snprintf(header, sizeof(header), "\033]52;%c;", sel);
+  if (hn > 0)
+    ttywrite(header, (size_t)hn, 0);
+  for (i = 0; i < len; i += 3000) {
+    n = len - i > 3000 ? 3000 : len - i;
+    o = 0;
+    for (j = 0; j < n; j += 3) {
+      unsigned long v = (unsigned long)(unsigned char)data[i + j] << 16;
+      if (j + 1 < n)
+        v |= (unsigned long)(unsigned char)data[i + j + 1] << 8;
+      if (j + 2 < n)
+        v |= (unsigned long)(unsigned char)data[i + j + 2];
+      out[o++] = table[(v >> 18) & 63];
+      out[o++] = table[(v >> 12) & 63];
+      out[o++] = j + 1 < n ? table[(v >> 6) & 63] : '=';
+      out[o++] = j + 2 < n ? table[v & 63] : '=';
+    }
+    ttywrite(out, o, 0);
+  }
+  ttywrite("\a", 1, 0);
 }
 
 void selinit(void) {
@@ -2707,8 +2736,11 @@ void strhandle(void) {
 
   term.esc &= ~(ESC_STR_END | ESC_STR);
   strescseq.buf[strescseq.len] = '\0';
-  if (strescseq.overflow)
+  if (strescseq.overflow) {
+    fprintf(stderr, "erresc: string sequence too long (max %d bytes)\n",
+            STR_BUF_MAX);
     return;
+  }
   if (strescseq.type == ']' && strescseq.len >= 2 &&
       strescseq.buf[0] == '8' && strescseq.buf[1] == ';') {
     tosc8(strescseq.buf + 2);
@@ -2765,17 +2797,37 @@ void strhandle(void) {
     case 112: /* reset cursor color */
       xsetdefaultcolor(par, NULL);
       return;
-    case 52:
-      if (narg > 2 && allowwindowops) {
+    case 52: {
+      char sel = 0;
+      if (narg <= 2 || !xgetmode(MODE_FOCUSED))
+        return;
+      /* tmux sends an empty selector for the clipboard. */
+      if (!strcmp(strescseq.args[1], "c") || !*strescseq.args[1])
+        sel = 'c';
+      else if (!strcmp(strescseq.args[1], "p"))
+        sel = 'p';
+      else if (!strcmp(strescseq.args[1], "s"))
+        sel = 's';
+      if (!sel)
+        return;
+      if (!strcmp(strescseq.args[2], "?")) {
+        if (osc52 == OSC52_ONLY_PASTE || osc52 == OSC52_COPY_PASTE)
+          xosc52read(sel);
+        return;
+      }
+      if (osc52 == OSC52_ONLY_COPY || osc52 == OSC52_COPY_PASTE) {
         dec = base64dec(strescseq.args[2]);
         if (dec) {
-          xsetsel(dec);
-          xclipcopy();
+          if (sel == 'c')
+            xsetclipboard(dec);
+          else
+            xsetsel(dec);
         } else {
           fprintf(stderr, "erresc: invalid base64\n");
         }
       }
       return;
+    }
     case 4: /* color set */
       if (narg < 3)
         break;

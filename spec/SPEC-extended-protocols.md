@@ -188,13 +188,34 @@ Extend the static table (no system terminfo lookup) with values matching this fo
     No XFixes or pointer-image assertions are required.
 - Full suite: `tests/*.sh` all PASS.
 
+## OSC 52 Clipboard (Follow-up)
+
+- `enum osc52_mode` in `st.h` has `OSC52_DISABLED`, `OSC52_ONLY_COPY`,
+  `OSC52_ONLY_PASTE`, and `OSC52_COPY_PASTE`; `config.h` defaults to
+  `OSC52_ONLY_COPY`.
+- Only focused windows (`MODE_FOCUSED`) handle OSC 52. Selector `c` or empty
+  (sent by tmux) targets CLIPBOARD; `p` and `s` target PRIMARY; unknown selectors
+  are ignored.
+- `ONLY_COPY` and `COPY_PASTE` allow clipboard writes; `ONLY_PASTE` and
+  `COPY_PASTE` allow `?` reads. Other operations are ignored without decoding
+  or replying.
+- Writes update only the requested selection (no PRIMARY/CLIPBOARD mirroring).
+  Reads are bounded to 16 MiB including INCR transfers and reply with
+  `ESC ] 52 ; <selector> ; <base64> BEL`; refused or oversized reads reply empty.
+  Writes are limited by the 16 MiB `STR_BUF_MAX` parser buffer (about 12 MiB of
+  decoded data); oversized OSC strings are dropped and reported on stderr.
+- Focus loss drops writes and queries. Existing Vi/mouse copy paths are unchanged.
+- `tests/osc52-check.sh` covers all four modes, default mode, focus gating,
+  selection targeting, reads, 5 MiB transfers, and oversized sequence diagnostics;
+  `tests/*.sh` all PASS.
+
 ## Boundaries
 
 - Always: validate length-bounded input; update only `st.c`/`st.h`/`x.c`/`win.h`/
   `config.h`/tests/spec/tasks as needed; keep default behavior unchanged unless
   requested; add focused regression tests before implementation.
 - Ask first: adding dependencies, changing existing OSC/DCS response formats, adding
-  UI (prompt navigation, progress bar, cwd display), exposing OSC 52 read.
+  UI (prompt navigation, progress bar, cwd display).
 - Never: system terminfo filesystem lookups, arbitrary URI/file opening, unbounded
   title/pointer/stack allocations, modifying unrelated vi/selection/key handling.
 
@@ -202,7 +223,7 @@ Extend the static table (no system terminfo lookup) with values matching this fo
 
 - Kitty keyboard protocol and `modifyOtherKeys`.
 - Terminal graphics (sixel, kitty graphics, iTerm2 inline images).
-- OSC 9 notifications (non-progress), OSC 777, OSC 1337, OSC 52 read/query.
+- OSC 9 notifications (non-progress), OSC 777, OSC 1337.
 - Resize reflow, configurable scrollback, grapheme/BiDi/color emoji rendering.
 - XTWINOPS mutating operations (resize/move/iconify/maximize) and optional third
   parameter for indexed title stack access.

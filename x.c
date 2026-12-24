@@ -211,6 +211,7 @@ static void bmotion(XEvent *);
 static void propnotify(XEvent *);
 static void reloadtheme(void);
 static void selnotify(XEvent *);
+static void osc52readnotify(XEvent *);
 static void selclear_(XEvent *);
 static void selrequest(XEvent *);
 static void setsel(char *, Time);
@@ -254,6 +255,15 @@ static DC dc;
 static XWindow xw;
 static XSelection xsel;
 static TermWindow win;
+
+#define OSC52_MAX (16 * 1024 * 1024)
+static Atom osc52atom;
+static struct {
+  int active, incr, overflow;
+  char sel;
+  char *buf;
+  size_t len, cap;
+} osc52state;
 
 static int xdamaged;
 static int xdamage_x1, xdamage_y1, xdamage_x2, xdamage_y2;
@@ -550,10 +560,19 @@ void propnotify(XEvent *e) {
     reloadtheme();
     return;
   }
+  if (xpev->state == PropertyNewValue && xpev->atom == osc52atom) {
+    osc52readnotify(e);
+    return;
+  }
   if (xpev->state == PropertyNewValue &&
       (xpev->atom == XA_PRIMARY || xpev->atom == clipboard)) {
     selnotify(e);
   }
+}
+
+static Atom osc52selection(void) {
+  return osc52state.sel == 'c' ? XInternAtom(xw.dpy, "CLIPBOARD", 0)
+                               : XA_PRIMARY;
 }
 
 void selnotify(XEvent *e) {
@@ -562,6 +581,16 @@ void selnotify(XEvent *e) {
   uchar *data, *last, *repl;
   Atom type, incratom, property = None;
   static int paste_open;
+
+  if (e->type == SelectionNotify && osc52state.active &&
+      e->xselection.requestor == xw.win &&
+      e->xselection.selection == osc52selection() &&
+      e->xselection.target == xsel.xtarget &&
+      (e->xselection.property == osc52atom ||
+       e->xselection.property == None)) {
+    osc52readnotify(e);
+    return;
+  }
 
   incratom = XInternAtom(xw.dpy, "INCR", 0);
 
@@ -659,6 +688,159 @@ void selnotify(XEvent *e) {
 }
 
 void xclipcopy(void) { clipcopy(NULL); }
+
+void xsetclipboard(char *str) {
+  Atom clipboard;
+
+  if (!str)
+    return;
+  clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
+  free(xsel.clipboard);
+  xsel.clipboard = str;
+  XSetSelectionOwner(xw.dpy, clipboard, xw.win, CurrentTime);
+  if (XGetSelectionOwner(xw.dpy, clipboard) != xw.win) {
+    free(xsel.clipboard);
+    xsel.clipboard = NULL;
+  }
+}
+
+static void osc52append(const uchar *data, size_t n) {
+  size_t cap;
+
+  if (osc52state.overflow || n == 0)
+    return;
+  if (n > OSC52_MAX - osc52state.len) {
+    osc52state.overflow = 1;
+    return;
+  }
+  if (osc52state.len + n > osc52state.cap) {
+    cap = osc52state.cap ? osc52state.cap : BUFSIZ;
+    while (cap < osc52state.len + n)
+      cap *= 2;
+    if (cap > OSC52_MAX)
+      cap = OSC52_MAX;
+    osc52state.buf = xrealloc(osc52state.buf, cap);
+    osc52state.cap = cap;
+  }
+  memcpy(osc52state.buf + osc52state.len, data, n);
+  osc52state.len += n;
+}
+
+static void osc52finish(void) {
+  char sel = osc52state.sel;
+  int overflow = osc52state.overflow;
+  char *buf = osc52state.buf;
+  size_t len = overflow ? 0 : osc52state.len;
+
+  if (osc52state.incr) {
+    MODBIT(xw.attrs.event_mask, 0, PropertyChangeMask);
+    XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask, &xw.attrs);
+  }
+  XDeleteProperty(xw.dpy, xw.win, osc52atom);
+  osc52state.active = 0;
+  osc52state.incr = 0;
+  osc52state.overflow = 0;
+  osc52state.sel = 0;
+  osc52state.buf = NULL;
+  osc52state.len = 0;
+  osc52state.cap = 0;
+  osc52reply(sel, buf ? buf : "", len);
+  free(buf);
+}
+
+static void osc52readnotify(XEvent *e) {
+  ulong nitems, ofs, rem;
+  int format, is_prop;
+  uchar *data;
+  Atom type, incratom;
+
+  if (!osc52state.active)
+    return;
+  if (e->type == SelectionNotify) {
+    if (e->xselection.property == None) {
+      osc52finish();
+      return;
+    }
+    if (e->xselection.property != osc52atom)
+      return;
+    is_prop = 0;
+  } else if (e->type == PropertyNotify) {
+    if (e->xproperty.window != xw.win || e->xproperty.atom != osc52atom ||
+        e->xproperty.state != PropertyNewValue)
+      return;
+    is_prop = 1;
+  } else {
+    return;
+  }
+
+  incratom = XInternAtom(xw.dpy, "INCR", 0);
+  ofs = 0;
+  do {
+    data = NULL;
+    if (XGetWindowProperty(xw.dpy, xw.win, osc52atom, ofs, BUFSIZ / 4, False,
+                           AnyPropertyType, &type, &format, &nitems, &rem,
+                           &data)) {
+      osc52state.overflow = 1;
+      if (data)
+        XFree(data);
+      osc52finish();
+      return;
+    }
+    if (is_prop && nitems == 0 && rem == 0) {
+      if (data)
+        XFree(data);
+      osc52finish();
+      return;
+    }
+    if (type == incratom) {
+      if (data)
+        XFree(data);
+      if (!osc52state.incr) {
+        osc52state.incr = 1;
+        MODBIT(xw.attrs.event_mask, 1, PropertyChangeMask);
+        XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask, &xw.attrs);
+      }
+      XDeleteProperty(xw.dpy, xw.win, osc52atom);
+      XFlush(xw.dpy);
+      return;
+    }
+    if (format != 8) {
+      osc52state.overflow = 1;
+      if (data)
+        XFree(data);
+      osc52finish();
+      return;
+    }
+    if (data && nitems > 0)
+      osc52append(data, nitems);
+    if (data)
+      XFree(data);
+    ofs += nitems * format / 32;
+  } while (rem > 0);
+
+  if (is_prop) {
+    XDeleteProperty(xw.dpy, xw.win, osc52atom);
+    XFlush(xw.dpy);
+  } else {
+    osc52finish();
+  }
+}
+
+void xosc52read(char sel) {
+  Atom selection;
+
+  if (osc52state.active)
+    return;
+  osc52state.active = 1;
+  osc52state.incr = 0;
+  osc52state.overflow = 0;
+  osc52state.sel = sel;
+  osc52state.len = 0;
+  selection = osc52selection();
+  XConvertSelection(xw.dpy, selection, xsel.xtarget, osc52atom, xw.win,
+                    CurrentTime);
+  XFlush(xw.dpy);
+}
 
 void selclear_(XEvent *e) { selclear(); }
 
@@ -2089,6 +2271,7 @@ void xinit(int cols, int rows) {
       XCreatePixmapCursor(xw.dpy, blankpm, blankpm, &xmousefg, &xmousebg, 0, 0);
 
   xw.xembed = XInternAtom(xw.dpy, "_XEMBED", False);
+  osc52atom = XInternAtom(xw.dpy, "_ST_OSC52", False);
   xw.wmdeletewin = XInternAtom(xw.dpy, "WM_DELETE_WINDOW", False);
   xw.wmprotocols = XInternAtom(xw.dpy, "WM_PROTOCOLS", False);
   xw.netwmname = XInternAtom(xw.dpy, "_NET_WM_NAME", False);
