@@ -447,6 +447,17 @@ elif mode == 'debounce':
     touch(tag + '.ready')
     time.sleep(30)
 
+elif mode == 'reuse':
+    w('\x1b[?25l\x1b[0m\x1b[2J\x1b[H')
+    for i in range(12):
+        w(bg(i) + 'X' * 16)
+        w(bg(i) + '宽')
+        if i < 11:
+            w('\x1b[0m\r\n')
+    w('\x1b[0m\x1b[?25l')
+    touch(tag + '.ready')
+    time.sleep(30)
+
 elif mode == 'stress':
     w('\x1b[?25l\x1b[0m\x1b[2J\x1b[H')
     for i in range(6):
@@ -504,6 +515,17 @@ def cell_bg(data, width, bpp, cw, ch, row, col):
     if not counts:
         return (0, 0, 0)
     return max(counts, key=counts.get)
+
+def cell_ink(data, width, bpp, cw, ch, row, col):
+    bg = cell_bg(data, width, bpp, cw, ch, row, col)
+    n = 0
+    for y in range(row * ch + 1, (row + 1) * ch - 1):
+        for x in range(col * cw + 1, (col + 1) * cw - 1):
+            o = (y * width + x) * bpp
+            p = (data[o + 2], data[o + 1], data[o])
+            if sum(abs(a - b) for a, b in zip(p, bg)) > 40:
+                n += 1
+    return n
 
 def check_bg(data, width, bpp, cw, ch, row, col, idx, label):
     got = cell_bg(data, width, bpp, cw, ch, row, col)
@@ -907,6 +929,75 @@ for col in (0, 1):
     check_default(data, g.width, bpp, cw, ch, 11, col, defbg, 'prompt line2 right gap')
 stop(p)
 print('PASS: bottom-pinned prompt reflow')
+
+# I. Width/height resize reuses fitting history rows without changing them.
+p, w = launch('reuse', 'reuse', 30, 8)
+wid = hex(w.id)
+g, data = grab(w)
+cw, ch = g.width // 30, g.height // 8
+bpp = len(data) // (g.width * g.height)
+defbg = cell_bg(data, g.width, bpp, cw, ch, 7, 29)
+
+def check_reuse_rows(data, width, row_lo, count, label):
+    for off in range(count):
+        idx = row_lo + off
+        check_bg(data, width, bpp, cw, ch, off, 0, idx, label + ' cell')
+        check_bg(data, width, bpp, cw, ch, off, 16, idx, label + ' wide lead')
+        check_bg(data, width, bpp, cw, ch, off, 17, idx, label + ' wide dummy')
+        if cell_ink(data, width, bpp, cw, ch, off, 16) == 0 and \
+                cell_ink(data, width, bpp, cw, ch, off, 17) == 0:
+            fail('%s: wide glyph missing at row %d' % (label, off))
+
+for r in range(8):
+    check_bg(data, g.width, bpp, cw, ch, r, 0, r + 4, 'reuse initial row')
+    check_bg(data, g.width, bpp, cw, ch, r, 17, r + 4, 'reuse initial wide')
+    check_default(data, g.width, bpp, cw, ch, r, 29, defbg, 'reuse initial tail')
+
+resize(w, disp, cw, ch, 24, 8)
+g, data = grab(w)
+cw, ch = g.width // 24, g.height // 8
+bpp = len(data) // (g.width * g.height)
+check_reuse_rows(data, g.width, 4, 8, 'reuse shrunk screen')
+for r in range(8):
+    for col in (18, 20, 23):
+        check_default(data, g.width, bpp, cw, ch, r, col, defbg, 'reuse shrunk tail')
+
+key(wid, 'ctrl+alt+k')
+time.sleep(0.15)
+g, data = grab(w)
+bpp = len(data) // (g.width * g.height)
+check_reuse_rows(data, g.width, 0, 8, 'reuse shrunk scrollback')
+key(wid, 'ctrl+alt+j')
+time.sleep(0.15)
+
+resize(w, disp, cw, ch, 30, 8)
+g, data = grab(w)
+cw, ch = g.width // 30, g.height // 8
+bpp = len(data) // (g.width * g.height)
+check_reuse_rows(data, g.width, 4, 8, 'reuse widened screen')
+for r in range(8):
+    for col in (18, 23, 29):
+        check_default(data, g.width, bpp, cw, ch, r, col, defbg, 'reuse widened tail')
+key(wid, 'ctrl+alt+k')
+time.sleep(0.15)
+g, data = grab(w)
+bpp = len(data) // (g.width * g.height)
+check_reuse_rows(data, g.width, 0, 8, 'reuse widened scrollback')
+key(wid, 'ctrl+alt+j')
+time.sleep(0.15)
+
+resize(w, disp, cw, ch, 30, 12, 0.2)
+g, data = grab(w)
+cw, ch = g.width // 30, g.height // 12
+bpp = len(data) // (g.width * g.height)
+check_reuse_rows(data, g.width, 0, 12, 'reuse height grow')
+resize(w, disp, cw, ch, 30, 8, 0.2)
+g, data = grab(w)
+cw, ch = g.width // 30, g.height // 8
+bpp = len(data) // (g.width * g.height)
+check_reuse_rows(data, g.width, 4, 8, 'reuse height shrink')
+stop(p)
+print('PASS: reused history rows preserve content and wide pairs')
 
 # H. Rapid live resize debounces shell SIGWINCH until the size settles.
 p, w = launch('debounce', 'debounce', 40, 12)

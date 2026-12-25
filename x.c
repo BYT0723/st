@@ -158,6 +158,8 @@ typedef struct {
   FcPattern *pattern;
 } Font;
 
+#define RESIZE_DEBOUNCE_MS 100 /* let live resizes settle before SIGWINCH */
+
 /* Drawing Context */
 typedef struct {
   Color *col;
@@ -3964,7 +3966,7 @@ void resize(XEvent *e) {
 
   cresize_layout(e->xconfigure.width, e->xconfigure.height);
   clock_gettime(CLOCK_MONOTONIC, &resize_deadline);
-  resize_deadline.tv_nsec += 100000000L;
+  resize_deadline.tv_nsec += RESIZE_DEBOUNCE_MS * 1000000L;
   if (resize_deadline.tv_nsec >= 1000000000L) {
     resize_deadline.tv_sec++;
     resize_deadline.tv_nsec -= 1000000000L;

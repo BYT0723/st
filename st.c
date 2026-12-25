@@ -3384,6 +3384,7 @@ typedef struct {
   struct RLogical {
     size_t off;
     int len;
+    Line reuse;
   } *lines;
   int nlines, caplines;
 } RFlat;
@@ -3426,6 +3427,19 @@ static void rflat_endline(RFlat *f, size_t start) {
   }
   f->lines[f->nlines].off = start;
   f->lines[f->nlines].len = (int)(f->ncells - start);
+  f->lines[f->nlines].reuse = NULL;
+  f->nlines++;
+}
+
+static void rflat_addreuse(RFlat *f, Line row, int len) {
+  if (f->nlines == f->caplines) {
+    int cap = f->caplines ? f->caplines * 2 : 64;
+    f->lines = xrealloc(f->lines, (size_t)cap * sizeof(*f->lines));
+    f->caplines = cap;
+  }
+  f->lines[f->nlines].off = f->ncells;
+  f->lines[f->nlines].len = len;
+  f->lines[f->nlines].reuse = row;
   f->nlines++;
 }
 
@@ -3486,7 +3500,7 @@ void tresize(int col, int row) {
   int nrows;
   size_t line_start = 0, lstart;
   int line_open = 0, len, x, r, combined;
-  Line rowp, *old_primary, *old_alt_buf, *newscr, *newalt, *line;
+  Line rowp, *old_primary, *old_alt_buf, *newscr, *newalt, *line, blankrow;
   RFlat f;
   RRows rr;
   TCursor *pc, *ac;
@@ -3554,15 +3568,25 @@ void tresize(int col, int row) {
   if (oldscr > histcount)
     oldscr = histcount;
 
+  blankrow = rnewrow(oldcol > col ? oldcol : col);
   memset(&f, 0, sizeof(f));
   combined = histcount + oldrow;
   for (r = 0; r < combined; r++) {
-    if (r < histcount)
-      rowp = term.hist[(term.histi - histcount + 1 + r + HISTSIZE) % HISTSIZE];
-    else
-      rowp = old_primary[r - histcount];
+    Line *srcslot;
+    int fresh_line, is_wrapped;
 
-    if (!line_open) {
+    if (r < histcount) {
+      int slot = (term.histi - histcount + 1 + r + HISTSIZE) % HISTSIZE;
+      rowp = term.hist[slot];
+      srcslot = &term.hist[slot];
+    } else {
+      rowp = old_primary[r - histcount];
+      srcslot = &old_primary[r - histcount];
+    }
+
+    fresh_line = !line_open;
+    is_wrapped = (rowp[oldcol - 1].mode & ATTR_WRAP) != 0;
+    if (fresh_line) {
       line_start = f.ncells;
       line_open = 1;
     }
@@ -3573,7 +3597,7 @@ void tresize(int col, int row) {
       view_line_ok = 1;
     }
 
-    if (rowp[oldcol - 1].mode & ATTR_WRAP) {
+    if (is_wrapped) {
       len = oldcol;
       while (len > 0 && (rowp[len - 1].mode & ATTR_PAD))
         len--;
@@ -3601,6 +3625,56 @@ void tresize(int col, int row) {
           len = pcx;
         cur_off = (lstart - line_start) + (size_t)pcx;
       }
+    }
+
+    if (fresh_line && !is_wrapped && len <= col) {
+      int xx, tailn = (col < oldcol ? col : oldcol) - len;
+      Line rline = rowp;
+
+      if (col != oldcol) {
+        rline = xrealloc(rline, (size_t)col * sizeof(Glyph));
+        if (col > oldcol)
+          memcpy(&rline[oldcol], blankrow,
+                 (size_t)(col - oldcol) * sizeof(Glyph));
+      }
+      *srcslot = NULL;
+      for (xx = 0; xx < len;) {
+        Glyph *cg = &rline[xx];
+        uint mode = cg->mode;
+
+        if ((mode & (ATTR_OCCUPIED | ATTR_WRAP | ATTR_PAD | ATTR_WIDE |
+                     ATTR_WDUMMY)) == ATTR_OCCUPIED) {
+          xx++;
+        } else if (mode & ATTR_WIDE) {
+          if (xx + 1 < len && (rline[xx + 1].mode & ATTR_WDUMMY)) {
+            cg->mode &= ~(ATTR_WRAP | ATTR_PAD | ATTR_WDUMMY);
+            cg->mode |= ATTR_WIDE | ATTR_OCCUPIED;
+            rline[xx + 1].mode &= ~(ATTR_WRAP | ATTR_PAD | ATTR_WIDE);
+            rline[xx + 1].mode |= ATTR_WDUMMY | ATTR_OCCUPIED;
+            xx += 2;
+          } else {
+            cg->mode = ATTR_OCCUPIED;
+            cg->u = ' ';
+            cg->link = 0;
+            xx++;
+          }
+        } else if (mode & ATTR_WDUMMY) {
+          cg->mode = ATTR_OCCUPIED;
+          cg->u = ' ';
+          cg->link = 0;
+          xx++;
+        } else {
+          cg->mode &= ~(ATTR_WRAP | ATTR_PAD);
+          cg->mode |= ATTR_OCCUPIED;
+          xx++;
+        }
+      }
+      if (tailn > 0 &&
+          memcmp(&rline[len], blankrow, (size_t)tailn * sizeof(Glyph)) != 0)
+        memcpy(&rline[len], blankrow, (size_t)tailn * sizeof(Glyph));
+      rflat_addreuse(&f, rline, len);
+      line_open = 0;
+      continue;
     }
 
     for (x = 0; x < len;) {
@@ -3635,7 +3709,7 @@ void tresize(int col, int row) {
         x++;
       }
     }
-    if (!(rowp[oldcol - 1].mode & ATTR_WRAP)) {
+    if (!is_wrapped) {
       rflat_endline(&f, line_start);
       line_open = 0;
     }
@@ -3651,6 +3725,29 @@ void tresize(int col, int row) {
     int target_view = view_line_ok && view_line == i;
     int row_idx;
     Line out;
+
+    if (f.lines[i].reuse) {
+      Line rline = f.lines[i].reuse;
+
+      if (target_view)
+        new_view_row = rr.nrows;
+      rrow_add(&rr, rline);
+      row_idx = rr.nrows - 1;
+      if (target_cur) {
+        new_cursor_row = row_idx;
+        if (cur_kind == 1) {
+          new_cursor_col = cur_off < (size_t)col ? (int)cur_off : col - 1;
+        } else if (cur_off < (size_t)col) {
+          new_cursor_col = (int)cur_off;
+        } else {
+          new_cursor_col = (col > 1 && (rline[col - 1].mode & ATTR_WDUMMY))
+                               ? col - 2
+                               : col - 1;
+          new_cursor_wrap = 1;
+        }
+      }
+      continue;
+    }
 
     if (target_view)
       new_view_row = rr.nrows;
@@ -3861,6 +3958,7 @@ void tresize(int col, int row) {
   free(rr.rows);
   free(f.cells);
   free(f.lines);
+  free(blankrow);
 
   if (alt_active) {
     term.alt = newscr;
