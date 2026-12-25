@@ -41,6 +41,9 @@
 #define STR_BUF_SIZ ESC_BUF_SIZ
 #define STR_ARG_SIZ ESC_ARG_SIZ
 #define HISTSIZE 10000
+/* Internal reflow markers in the spare Glyph mode bits. */
+#define ATTR_OCCUPIED (1 << 13)
+#define ATTR_PAD (1 << 14)
 
 /* macros */
 #define IS_SET(flag) ((term.mode & (flag)) != 0)
@@ -215,6 +218,7 @@ static void tputc(Rune);
 static void treset(void);
 static void tscrollup(int, int, int);
 static void tscrolldown(int, int, int);
+static Line rnewrow(int);
 static void tsetattr(const int *, int);
 static void tsetchar(Rune, const Glyph *, int, int, int);
 static void tsetdirt(int, int);
@@ -256,6 +260,7 @@ static ssize_t xwrite(int, const char *, size_t);
 
 /* Globals */
 static Term term;
+static TCursor savedc[2];
 #define LINK_MAX 1024
 #define TITLE_MAX 512
 #define TITLE_STACK_MAX 10
@@ -1071,14 +1076,13 @@ void tsetdirtattr(int attr) {
 void tfulldirt(void) { tsetdirt(0, term.row - 1); }
 
 void tcursor(int mode) {
-  static TCursor c[2];
   int alt = IS_SET(MODE_ALTSCREEN);
 
   if (mode == CURSOR_SAVE) {
-    c[alt] = term.c;
+    savedc[alt] = term.c;
   } else if (mode == CURSOR_LOAD) {
-    term.c = c[alt];
-    tmoveto(c[alt].x, c[alt].y);
+    term.c = savedc[alt];
+    tmoveto(savedc[alt].x, savedc[alt].y);
   }
 }
 
@@ -1286,6 +1290,8 @@ void tscrolldown(int orig, int n, int copyhist) {
   if (n > 0) {
     if (copyhist) {
       int hi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
+      if (!term.hist[hi])
+        term.hist[hi] = rnewrow(term.col);
       cleared += xsixel_clear_line(term.hist[hi]);
       for (i = term.bot - n + 1; i < term.bot; i++)
         cleared += xsixel_clear_line(term.line[i]);
@@ -1330,6 +1336,8 @@ void tscrollup(int orig, int n, int copyhist) {
   if (n > 0) {
     if (copyhist) {
       int hi = (term.histi + 1) % HISTSIZE;
+      if (!term.hist[hi])
+        term.hist[hi] = rnewrow(term.col);
       cleared += xsixel_clear_line(term.hist[hi]);
       for (i = orig + 1; i < orig + n; i++)
         cleared += xsixel_clear_line(term.line[i]);
@@ -1553,7 +1561,8 @@ void tsetchar(Rune u, const Glyph *attr, int x, int y, int width) {
 
   line[x] = *attr;
   line[x].u = u;
-  line[x].mode &= ~(ATTR_WIDE | ATTR_WDUMMY);
+  line[x].mode &= ~(ATTR_WIDE | ATTR_WDUMMY | ATTR_OCCUPIED | ATTR_PAD);
+  line[x].mode |= ATTR_OCCUPIED;
   line[x].link = term.link;
 
   if (isboxdraw(u))
@@ -1563,7 +1572,7 @@ void tsetchar(Rune u, const Glyph *attr, int x, int y, int width) {
     line[x].mode |= ATTR_WIDE;
     tblankcell(&line[x + 1], attr);
     line[x + 1].u = '\0';
-    line[x + 1].mode = ATTR_WDUMMY;
+    line[x + 1].mode = ATTR_WDUMMY | ATTR_OCCUPIED;
     line[x + 1].link = term.link;
     x2 = x + 1;
   }
@@ -3369,82 +3378,515 @@ int twrite(const char *buf, int buflen, int show_ctrl) {
   return n;
 }
 
+typedef struct {
+  Glyph *cells;
+  size_t ncells, capcells;
+  struct RLogical {
+    size_t off;
+    int len;
+  } *lines;
+  int nlines, caplines;
+} RFlat;
+
+typedef struct {
+  Line *rows;
+  int nrows, caprows;
+} RRows;
+
+static void rblank(Glyph *g) {
+  memset(g, 0, sizeof(*g));
+  g->u = ' ';
+  g->fg = defaultfg;
+  g->bg = defaultbg;
+}
+
+static Line rnewrow(int col) {
+  int x;
+  Line line = xmalloc((size_t)col * sizeof(Glyph));
+
+  for (x = 0; x < col; x++)
+    rblank(&line[x]);
+  return line;
+}
+
+static void rflat_push(RFlat *f, Glyph g) {
+  if (f->ncells == f->capcells) {
+    size_t cap = f->capcells ? f->capcells * 2 : 1024;
+    f->cells = xrealloc(f->cells, cap * sizeof(Glyph));
+    f->capcells = cap;
+  }
+  f->cells[f->ncells++] = g;
+}
+
+static void rflat_endline(RFlat *f, size_t start) {
+  if (f->nlines == f->caplines) {
+    int cap = f->caplines ? f->caplines * 2 : 64;
+    f->lines = xrealloc(f->lines, (size_t)cap * sizeof(*f->lines));
+    f->caplines = cap;
+  }
+  f->lines[f->nlines].off = start;
+  f->lines[f->nlines].len = (int)(f->ncells - start);
+  f->nlines++;
+}
+
+static void rrow_add(RRows *rr, Line line) {
+  if (rr->nrows == rr->caprows) {
+    int cap = rr->caprows ? rr->caprows * 2 : 64;
+    rr->rows = xrealloc(rr->rows, (size_t)cap * sizeof(Line));
+    rr->caprows = cap;
+  }
+  rr->rows[rr->nrows++] = line;
+}
+
+static Line *rlegacy_resize(Line *old, int oldcol, int oldrow, int col, int row,
+                            TCursor *cur) {
+  int i, j, shift, keep, outn;
+  Line *na, line;
+
+  shift = cur->y >= row ? cur->y - row + 1 : 0;
+  keep = oldrow - shift;
+  if (keep > row)
+    keep = row;
+  na = xmalloc((size_t)row * sizeof(Line));
+  outn = 0;
+  for (i = shift; i < shift + keep; i++) {
+    line = xrealloc(old[i], (size_t)col * sizeof(Glyph));
+    for (j = oldcol; j < col; j++)
+      tblankcell(&line[j], &term.c.attr);
+    if (col < oldcol && (line[col - 1].mode & ATTR_WIDE))
+      tblankcell(&line[col - 1], &term.c.attr);
+    na[outn++] = line;
+  }
+  for (i = 0; i < oldrow; i++)
+    if (i < shift || i >= shift + keep)
+      free(old[i]);
+  free(old);
+  while (outn < row) {
+    line = xmalloc((size_t)col * sizeof(Glyph));
+    for (j = 0; j < col; j++)
+      tblankcell(&line[j], &term.c.attr);
+    na[outn++] = line;
+  }
+  LIMIT(cur->x, 0, col - 1);
+  LIMIT(cur->y, 0, row - 1);
+  cur->state &= ~CURSOR_WRAPNEXT;
+  return na;
+}
+
 void tresize(int col, int row) {
-  int i, j, shrunk;
-  int minrow = MIN(row, term.row);
-  int mincol = MIN(col, term.col);
-  int *bp;
-  TCursor c;
+  int i, j, *bp;
+  int oldcol = term.col, oldrow = term.row;
+  int alt_active, pcx, pcy, oldwrap, new_wrapnext;
+  int cur_line = -1, view_line = -1, cur_kind = 0, new_cursor_wrap = 0;
+  size_t cur_off = 0, view_off = 0;
+  int cur_line_ok = 0, view_line_ok = 0;
+  int new_cursor_row = -1, new_cursor_col = -1, new_view_row = -1;
+  int N, C, X, mid_start, mid_actual, final_start, screen_actual;
+  int newhist, new_scr, cursor_y, oldscr;
+  int nrows;
+  size_t line_start = 0, lstart;
+  int line_open = 0, len, x, r, combined;
+  Line rowp, *old_primary, *old_alt_buf, *newscr, *newalt, *line;
+  RFlat f;
+  RRows rr;
+  TCursor *pc, *ac;
+  Glyph g, d;
+  char oldstate;
 
   if (col < 1 || row < 1) {
     fprintf(stderr, "tresize: error resizing to %dx%d\n", col, row);
     return;
   }
-  if (term.row > 0 && (col != term.col || row != term.row)) {
-    selclear();
-    vi.sel_active = 0;
-  }
-  shrunk = col < term.col;
 
-  /*
-   * slide screen to keep cursor where we expect it -
-   * tscrollup would work here, but we can optimize to
-   * memmove because we're freeing the earlier lines
-   */
-  for (i = 0; i <= term.c.y - row; i++) {
-    free(term.line[i]);
-    free(term.alt[i]);
-  }
-  /* ensure that both src and dst are not NULL */
-  if (i > 0) {
-    memmove(term.line, term.line + i, row * sizeof(Line));
-    memmove(term.alt, term.alt + i, row * sizeof(Line));
-  }
-  for (i += row; i < term.row; i++) {
-    free(term.line[i]);
-    free(term.alt[i]);
-  }
-
-  /* resize to new height */
-  term.line = xrealloc(term.line, row * sizeof(Line));
-  term.alt = xrealloc(term.alt, row * sizeof(Line));
-  term.dirty = xrealloc(term.dirty, row * sizeof(*term.dirty));
-  term.tabs = xrealloc(term.tabs, col * sizeof(*term.tabs));
-
-  for (i = 0; i < HISTSIZE; i++) {
-    term.hist[i] = xrealloc(term.hist[i], col * sizeof(Glyph));
-    for (j = mincol; j < col; j++)
-      tblankcell(&term.hist[i][j], &term.c.attr);
+  if (oldrow == 0 || oldcol == 0) {
+    term.line = xmalloc((size_t)row * sizeof(Line));
+    term.alt = xmalloc((size_t)row * sizeof(Line));
+    for (i = 0; i < row; i++) {
+      term.line[i] = rnewrow(col);
+      term.alt[i] = rnewrow(col);
+    }
+    for (i = 0; i < HISTSIZE; i++)
+      term.hist[i] = NULL;
+    term.dirty = xmalloc((size_t)row * sizeof(*term.dirty));
+    for (i = 0; i < row; i++)
+      term.dirty[i] = 1;
+    term.tabs = xmalloc((size_t)col * sizeof(*term.tabs));
+    memset(term.tabs, 0, (size_t)col * sizeof(*term.tabs));
+    term.col = col;
+    term.row = row;
+    histcount = 0;
+    term.histi = 0;
+    term.scr = 0;
+    tsetscroll(0, row - 1);
+    tmoveto(term.c.x, term.c.y);
+    tfulldirt();
+    return;
   }
 
-  /* resize each row to new width, zero-pad if needed */
-  for (i = 0; i < minrow; i++) {
-    term.line[i] = xrealloc(term.line[i], col * sizeof(Glyph));
-    term.alt[i] = xrealloc(term.alt[i], col * sizeof(Glyph));
+  if (col == oldcol && row == oldrow) {
+    xsixel_clear_all();
+    tsetscroll(0, row - 1);
+    LIMIT(term.c.x, 0, col - 1);
+    LIMIT(term.c.y, 0, row - 1);
+    term.c.state &= ~CURSOR_WRAPNEXT;
+    vi.matches_valid = 0;
+    vi.active_match = -1;
+    tfulldirt();
+    return;
   }
 
-  /* allocate any new rows */
-  for (/* i = minrow */; i < row; i++) {
-    term.line[i] = xmalloc(col * sizeof(Glyph));
-    term.alt[i] = xmalloc(col * sizeof(Glyph));
-  }
-  if (col > term.col) {
-    for (i = 0; i < minrow; i++)
-      for (j = term.col; j < col; j++) {
-        tblankcell(&term.line[i][j], &term.c.attr);
-        tblankcell(&term.alt[i][j], &term.c.attr);
+  xsixel_clear_all();
+  selclear();
+  vi.sel_active = 0;
+
+  alt_active = IS_SET(MODE_ALTSCREEN);
+  old_primary = alt_active ? term.alt : term.line;
+  old_alt_buf = alt_active ? term.line : term.alt;
+  pc = alt_active ? &savedc[0] : &term.c;
+  ac = alt_active ? &term.c : &savedc[1];
+  pcx = LIMIT(pc->x, 0, oldcol - 1);
+  pcy = LIMIT(pc->y, 0, oldrow - 1);
+  oldstate = pc->state;
+  oldwrap = (oldstate & CURSOR_WRAPNEXT) != 0;
+  oldscr = term.scr;
+  if (oldscr < 0)
+    oldscr = 0;
+  if (oldscr > histcount)
+    oldscr = histcount;
+
+  memset(&f, 0, sizeof(f));
+  combined = histcount + oldrow;
+  for (r = 0; r < combined; r++) {
+    if (r < histcount)
+      rowp = term.hist[(term.histi - histcount + 1 + r + HISTSIZE) % HISTSIZE];
+    else
+      rowp = old_primary[r - histcount];
+
+    if (!line_open) {
+      line_start = f.ncells;
+      line_open = 1;
+    }
+    lstart = f.ncells;
+    if (!alt_active && oldscr > 0 && r == histcount - oldscr) {
+      view_line = f.nlines;
+      view_off = lstart - line_start;
+      view_line_ok = 1;
+    }
+
+    if (rowp[oldcol - 1].mode & ATTR_WRAP) {
+      len = oldcol;
+      while (len > 0 && (rowp[len - 1].mode & ATTR_PAD))
+        len--;
+    } else {
+      len = oldcol;
+      while (len > 0 && !(rowp[len - 1].mode & ATTR_OCCUPIED))
+        len--;
+    }
+    if (r == histcount + pcy) {
+      cur_line = f.nlines;
+      cur_line_ok = 1;
+      if (oldwrap) {
+        /* Cursor is displayed on the last written cell while wrap is pending. */
+        cur_kind = 1;
+        if (len < pcx + 1)
+          len = pcx + 1;
+        cur_off = (lstart - line_start) + (size_t)pcx;
+      } else if (pcx < len) {
+        cur_kind = 1;
+        cur_off = (lstart - line_start) + (size_t)pcx;
+      } else {
+        /* Cursor is an insertion point; pad only up to (not including) it. */
+        cur_kind = 2;
+        if (len < pcx)
+          len = pcx;
+        cur_off = (lstart - line_start) + (size_t)pcx;
       }
-    bp = term.tabs + term.col;
+    }
 
-    memset(bp, 0, sizeof(*term.tabs) * (col - term.col));
+    for (x = 0; x < len;) {
+      g = rowp[x];
+      if (g.mode & ATTR_WIDE) {
+        if (x + 1 < len && (rowp[x + 1].mode & ATTR_WDUMMY)) {
+          d = rowp[x + 1];
+          g.mode &= ~(ATTR_WRAP | ATTR_PAD | ATTR_WDUMMY);
+          g.mode |= ATTR_WIDE | ATTR_OCCUPIED;
+          d.mode &= ~(ATTR_WRAP | ATTR_PAD | ATTR_WIDE);
+          d.mode |= ATTR_WDUMMY | ATTR_OCCUPIED;
+          rflat_push(&f, g);
+          rflat_push(&f, d);
+          x += 2;
+        } else {
+          g.mode = ATTR_OCCUPIED;
+          g.u = ' ';
+          g.link = 0;
+          rflat_push(&f, g);
+          x++;
+        }
+      } else if (g.mode & ATTR_WDUMMY) {
+        g.mode = ATTR_OCCUPIED;
+        g.u = ' ';
+        g.link = 0;
+        rflat_push(&f, g);
+        x++;
+      } else {
+        g.mode &= ~(ATTR_WRAP | ATTR_PAD);
+        g.mode |= ATTR_OCCUPIED;
+        rflat_push(&f, g);
+        x++;
+      }
+    }
+    if (!(rowp[oldcol - 1].mode & ATTR_WRAP)) {
+      rflat_endline(&f, line_start);
+      line_open = 0;
+    }
+  }
+  if (line_open)
+    rflat_endline(&f, line_start);
+
+  memset(&rr, 0, sizeof(rr));
+  for (i = 0; i < f.nlines; i++) {
+    size_t off = f.lines[i].off;
+    int s = f.lines[i].len;
+    int target_cur = cur_line_ok && cur_line == i;
+    int target_view = view_line_ok && view_line == i;
+    int row_idx;
+    Line out;
+
+    if (target_view)
+      new_view_row = rr.nrows;
+    rrow_add(&rr, rnewrow(col));
+    row_idx = rr.nrows - 1;
+    out = rr.rows[row_idx];
+    j = 0;
+    x = 0;
+    while (j < s) {
+      int wide;
+      Glyph *c;
+
+      if (x == col) {
+        out[col - 1].mode |= ATTR_WRAP;
+        rrow_add(&rr, rnewrow(col));
+        row_idx = rr.nrows - 1;
+        out = rr.rows[row_idx];
+        x = 0;
+      }
+      c = &f.cells[off + j];
+      wide = (c->mode & ATTR_WIDE) && j + 1 < s &&
+             (f.cells[off + j + 1].mode & ATTR_WDUMMY);
+      if (col == 1 && wide) {
+        if (target_cur && cur_kind == 1 &&
+            (cur_off == (size_t)j || cur_off == (size_t)(j + 1))) {
+          new_cursor_row = row_idx;
+          new_cursor_col = x;
+        }
+        if (target_view &&
+            (view_off == (size_t)j || view_off == (size_t)(j + 1)))
+          new_view_row = row_idx;
+        g = *c;
+        g.mode &= ~(ATTR_WIDE | ATTR_WDUMMY | ATTR_WRAP | ATTR_PAD);
+        g.mode |= ATTR_OCCUPIED;
+        g.u = ' ';
+        g.link = 0;
+        out[x] = g;
+        x++;
+        j += 2;
+        continue;
+      }
+      if (wide && x + 2 > col) {
+        tblankcell(&out[x], &term.c.attr);
+        out[x].mode = ATTR_PAD | ATTR_WRAP;
+        rrow_add(&rr, rnewrow(col));
+        row_idx = rr.nrows - 1;
+        out = rr.rows[row_idx];
+        x = 0;
+      }
+      if (wide) {
+        g = c[0];
+        d = c[1];
+        g.mode &= ~(ATTR_WRAP | ATTR_PAD | ATTR_WDUMMY);
+        g.mode |= ATTR_WIDE | ATTR_OCCUPIED;
+        d.mode &= ~(ATTR_WRAP | ATTR_PAD | ATTR_WIDE);
+        d.mode |= ATTR_WDUMMY | ATTR_OCCUPIED;
+        if (target_cur && cur_kind == 1 && cur_off == (size_t)j) {
+          new_cursor_row = row_idx;
+          new_cursor_col = x;
+        } else if (target_cur && cur_kind == 1 &&
+                   cur_off == (size_t)(j + 1)) {
+          new_cursor_row = row_idx;
+          new_cursor_col = x + 1;
+        }
+        if (target_view &&
+            (view_off == (size_t)j || view_off == (size_t)(j + 1)))
+          new_view_row = row_idx;
+        out[x] = g;
+        out[x + 1] = d;
+        x += 2;
+        j += 2;
+      } else {
+        g = *c;
+        g.mode &= ~(ATTR_WRAP | ATTR_PAD | ATTR_WIDE | ATTR_WDUMMY);
+        g.mode |= ATTR_OCCUPIED;
+        if (target_cur && cur_kind == 1 && cur_off == (size_t)j) {
+          new_cursor_row = row_idx;
+          new_cursor_col = x;
+        }
+        if (target_view && view_off == (size_t)j)
+          new_view_row = row_idx;
+        out[x] = g;
+        x++;
+        j++;
+      }
+    }
+    if (target_cur && cur_kind == 2 && new_cursor_row < 0) {
+      new_cursor_row = row_idx;
+      if (x < col) {
+        new_cursor_col = x;
+      } else {
+        new_cursor_col = (col > 1 && (out[col - 1].mode & ATTR_WDUMMY))
+                             ? col - 2
+                             : col - 1;
+        new_cursor_wrap = 1;
+      }
+    } else if (target_cur && new_cursor_row < 0) {
+      new_cursor_row = row_idx;
+      new_cursor_col = x < col ? x : 0;
+      new_cursor_wrap = 0;
+    }
+  }
+
+  N = rr.nrows;
+  if (new_cursor_row < 0) {
+    new_cursor_row = 0;
+    new_cursor_col = 0;
+  }
+  if (new_cursor_row >= N)
+    new_cursor_row = N - 1;
+  if (new_cursor_col < 0)
+    new_cursor_col = 0;
+  if (new_cursor_col >= col)
+    new_cursor_col = col - 1;
+  if (oldwrap && cur_kind == 1) {
+    Glyph *cg = &rr.rows[new_cursor_row][new_cursor_col];
+    int at_edge = col == 1 || new_cursor_col == col - 1 ||
+                  ((cg->mode & ATTR_WIDE) && new_cursor_col == col - 2);
+    if (at_edge) {
+      new_cursor_wrap = 1;
+    } else {
+      new_cursor_col += (cg->mode & ATTR_WIDE) ? 2 : 1;
+      if (new_cursor_col >= col)
+        new_cursor_col = col - 1;
+      new_cursor_wrap = 0;
+    }
+  }
+  C = new_cursor_row;
+  X = new_cursor_col;
+  if (N >= oldrow) {
+    mid_start = N - oldrow;
+    if (C < mid_start)
+      mid_start = C;
+    mid_actual = oldrow;
+  } else {
+    mid_start = 0;
+    mid_actual = N;
+  }
+  if (row > oldrow) {
+    int delta = row - oldrow;
+    int reveal = MIN(delta, MIN(mid_start, HISTSIZE));
+    final_start = mid_start - reveal;
+    screen_actual = MIN(row, reveal + mid_actual);
+  } else if (row < oldrow) {
+    int cy_mid = C - mid_start;
+    if (cy_mid < row) {
+      final_start = mid_start;
+      screen_actual = MIN(row, mid_actual);
+    } else {
+      int moved = cy_mid - row + 1;
+      final_start = mid_start + moved;
+      screen_actual = row;
+    }
+  } else {
+    final_start = mid_start;
+    screen_actual = MIN(row, mid_actual);
+  }
+  newhist = MIN(final_start, HISTSIZE);
+  cursor_y = C - final_start;
+  LIMIT(cursor_y, 0, row - 1);
+
+  new_wrapnext = new_cursor_wrap;
+
+  new_scr = 0;
+  if (alt_active) {
+    new_scr = oldscr;
+    LIMIT(new_scr, 0, newhist);
+  } else if (oldscr > 0 && new_view_row >= 0) {
+    if (new_view_row < final_start) {
+      new_scr = final_start - new_view_row;
+      LIMIT(new_scr, 0, newhist);
+    }
+  }
+
+  /* Free old primary and history lines; flat copy holds their content. */
+  for (i = 0; i < oldrow; i++)
+    free(old_primary[i]);
+  free(old_primary);
+  for (i = 0; i < HISTSIZE; i++) {
+    free(term.hist[i]);
+    term.hist[i] = NULL;
+  }
+
+  /* Rebuild history ring with newest at ring position zero. */
+  term.histi = 0;
+  for (i = 0; i < newhist; i++) {
+    int slot = (HISTSIZE - newhist + 1 + i) % HISTSIZE;
+    term.hist[slot] = rr.rows[final_start - newhist + i];
+  }
+  /* Build primary screen. */
+  newscr = xmalloc((size_t)row * sizeof(Line));
+  for (i = 0; i < screen_actual; i++)
+    newscr[i] = rr.rows[final_start + i];
+  for (; i < row; i++)
+    newscr[i] = rnewrow(col);
+
+  /* Alternate screen keeps the old truncate/pad resize behavior. */
+  newalt = rlegacy_resize(old_alt_buf, oldcol, oldrow, col, row, ac);
+
+  /* Discard unplaced reflow rows and temporary buffers. */
+  for (i = 0; i < rr.nrows; i++) {
+    if (i >= final_start && i < final_start + screen_actual)
+      continue;
+    if (i >= final_start - newhist && i < final_start)
+      continue;
+    free(rr.rows[i]);
+  }
+  free(rr.rows);
+  free(f.cells);
+  free(f.lines);
+
+  if (alt_active) {
+    term.alt = newscr;
+    term.line = newalt;
+  } else {
+    term.line = newscr;
+    term.alt = newalt;
+  }
+
+  term.dirty = xrealloc(term.dirty, (size_t)row * sizeof(*term.dirty));
+  for (i = 0; i < row; i++)
+    term.dirty[i] = 1;
+  term.tabs = xrealloc(term.tabs, (size_t)col * sizeof(*term.tabs));
+  if (col > oldcol) {
+    bp = term.tabs + oldcol;
+    memset(bp, 0, sizeof(*term.tabs) * (size_t)(col - oldcol));
     while (--bp > term.tabs && !*bp)
       /* nothing */;
     for (bp += tabspaces; bp < term.tabs + col; bp += tabspaces)
       *bp = 1;
   }
-  /* update terminal size */
+
   term.col = col;
   term.row = row;
+  histcount = newhist;
+  term.scr = new_scr;
   LIMIT(vi.gx, 0, term.col - 1);
   LIMIT(vi.gy, HISTSIZE - histcount, HISTSIZE + term.row - 1);
   LIMIT(vi.sel_gx, 0, term.col - 1);
@@ -3455,35 +3897,26 @@ void tresize(int col, int row) {
   LIMIT(term.scr, 0, histcount);
   vi.matches_valid = 0;
   vi.active_match = -1;
-  if (shrunk) {
-    for (i = 0; i < minrow; i++) {
-      if (term.line[i][col - 1].mode & ATTR_WIDE)
-        tblankcell(&term.line[i][col - 1], &term.c.attr);
-      if (term.alt[i][col - 1].mode & ATTR_WIDE)
-        tblankcell(&term.alt[i][col - 1], &term.c.attr);
-    }
-    for (i = 0; i < HISTSIZE; i++)
-      if (term.hist[i][col - 1].mode & ATTR_WIDE)
-        tblankcell(&term.hist[i][col - 1], &term.c.attr);
-    tsetdirt(0, minrow - 1);
-  }
-  /* reset scrolling region */
   tsetscroll(0, row - 1);
-  /* make use of the LIMIT in tmoveto */
-  tmoveto(term.c.x, term.c.y);
-  /* Clearing both screens (it makes dirty all lines) */
-  c = term.c;
-  for (i = 0; i < 2; i++) {
-    if (mincol < col && 0 < minrow) {
-      tclearregion(mincol, 0, col - 1, minrow - 1);
-    }
-    if (0 < col && minrow < row) {
-      tclearregion(0, minrow, col - 1, row - 1);
-    }
-    tswapscreen();
-    tcursor(CURSOR_LOAD);
+
+  pc->x = X;
+  pc->y = cursor_y;
+  pc->state = (oldstate & ~CURSOR_WRAPNEXT) |
+              (new_wrapnext ? CURSOR_WRAPNEXT : 0);
+  if (alt_active) {
+    LIMIT(term.c.x, 0, col - 1);
+    LIMIT(term.c.y, 0, row - 1);
+    LIMIT(savedc[1].x, 0, col - 1);
+    LIMIT(savedc[1].y, 0, row - 1);
+    savedc[1].state &= ~CURSOR_WRAPNEXT;
+  } else {
+    LIMIT(savedc[0].x, 0, col - 1);
+    LIMIT(savedc[0].y, 0, row - 1);
+    savedc[0].state &= ~CURSOR_WRAPNEXT;
   }
-  term.c = c;
+  LIMIT(term.ocx, 0, col - 1);
+  LIMIT(term.ocy, 0, row - 1);
+  tfulldirt();
 }
 
 void resettitle(void) {

@@ -1,73 +1,99 @@
-# Implementation Plan: Sixel Scrollback and DA1 — V5
+# Implementation Plan: Resize Reflow (V7)
 
-Source spec: `spec/SPEC-sixel-scrollback.md`
+Source spec: `spec/SPEC-resize-reflow.md`
 
 ## Overview
 
-Finish sixel's common terminal behavior: advertise sixel in DA1/DECID and anchor
-images to terminal lines so they move with text through scrolls and remain visible
-in scrollback until their line leaves the history ring. Resize still clears images.
+Replace the primary screen's destructive resize path with an Alacritty-style
+logical-line reflow covering visible rows and scrollback, while keeping the alt
+screen on the existing truncate/pad path. Preserve glyph attributes, wide pairs,
+cursor logical position and pending wrap, scrollback bounds, and Vi state.
 
 ## Architecture Decisions
 
-- Store `Line` pointer (not a numeric row) in each `SixelImage`; resolve visible
-  viewport row in `xsixel_draw()` from the `TLINE(y)` mapping.
-- Add targeted `xsixel_clear_line(Line)` and call it from `tscrollup`/`tscrolldown`
-  for lines being erased or recycled; preserve images on lines moving to history.
-- Keep the existing bounded image limits and XRender renderer unchanged.
-- Advertise sixel via `vtiden = "\033[?6;4c"` for DA1 and DECID.
+- Keep reflow in `st.c` as static helpers around a single flattened cell buffer;
+  no new files, dependencies, config, or runtime toggles.
+- Represent logical lines by removing `ATTR_WRAP` row links during flattening,
+  then rebuild rows and rewrite wrap markers for the new column count.
+- Rebuild the history ring and primary screen as one ordered list: reflowed
+  logical lines first, then choose history vs screen by bottom-pinning the last
+  `row` lines while keeping the cursor row visible. Drop oldest only past
+  `HISTSIZE`.
+- Treat wide-character boundary padding as layout, not content: omit the stale
+  blank/dummy at line ends while flattening and insert fresh wrap padding when a
+  wide pair would straddle the right edge on rebuild.
+- Resize the alt line array with legacy truncate/pad semantics; when alt is
+  active, reflow the inactive primary buffer and its shared history, then
+  restore active-screen state.
+- Clear all sixel images before freeing or reordering any `Line` pointers.
+- Keep existing selection/Vi invalidation and coordinate clamping around resize;
+  recompute cursor `WRAPNEXT` and map scrollback `term.scr` monotonically.
 
 ## Task List
 
-### Phase 1: DA1 and line anchoring
+### Phase 1: Failing Acceptance Test
 
-- [x] Task 1: Advertise sixel in DA1/DECID and update terminal query expectations.
-  - Acceptance: `CSI c`, `CSI 0 c`, DECID reply `CSI ? 6 ; 4 c`; existing query tests updated.
-  - Verification: `make`; `tests/terminal-queries-check.sh`.
-  - Files: `config.h`, `tests/terminal-queries-check.sh`.
-  - Scope: Small.
+- [x] Task 1: Add `tests/reflow-check.sh` with Xvfb + python3-Xlib coverage for
+  width/height reflow, attributes, wide chars, scrollback/Vi, cursor/wrap,
+  alt screen, sixel clearing, and extreme resizes.
+  - Acceptance: harness runs and reports existing clipping/non-reflow failures.
+  - Verify: `sh tests/reflow-check.sh` fails on current binary.
+  - Files: `tests/reflow-check.sh`
 
-- [x] Task 2: Anchor sixel images to `Line` pointers and draw visible viewport lines
-      including scrollback.
-  - Acceptance: images remain attached to their line across scrolls; scrollback view
-    shows images on visible lines; non-visible anchored images are skipped; resize clears.
-  - Verification: `tests/sixel-check.sh` scroll/scrollback scenarios.
-  - Files: `win.h`, `x.c`, `st.c`, `tests/sixel-check.sh`.
-  - Scope: Medium.
+### Phase 2: Core Reflow
 
-### Checkpoint: Line anchoring
+- [x] Task 2: Implement width reflow for primary screen and history with logical
+  line flattening/rechunking, attribute preservation, wide-pair integrity, and
+  history cap.
+  - Acceptance: long lines wrap/unwrap, hard breaks stay, wide pairs never split.
+  - Verify: focused sections of `tests/reflow-check.sh` pass; `make`.
+  - Files: `st.c`
 
-- [x] `make clean && make` succeeds.
-- [x] DA1 and sixel scrollback tests pass.
+- [x] Task 3: Map cursor and pending wrap, valid `term.scr`, Vi coordinates and
+  matches across width reflow.
+  - Acceptance: cursor sits on same logical cell, `CURSOR_WRAPNEXT` fires at new
+  right edge, scrolled-back view stays anchored/clamped, Vi search reaches
+  reflowed scrollback.
+  - Verify: cursor/Vi sections of `tests/reflow-check.sh` pass; `make`.
+  - Files: `st.c`, `tests/reflow-check.sh`
 
-### Phase 2: Targeted scroll cleanup and verification
+### Checkpoint: Width Reflow
 
-- [x] Task 3: Replace blanket scroll clears with targeted line cleanup for normal,
-      partial, and history-recycling scrolls.
-  - Acceptance: partial scroll preserves images outside region, moves images inside
-    region, frees images on erased/recycled lines; ED2/RIS/resize/alt behavior intact.
-  - Verification: `tests/sixel-check.sh` full and partial-scroll scenarios.
-  - Files: `st.c`, `x.c`, `win.h`, `tests/sixel-check.sh`.
-  - Scope: Medium.
+- [x] Width reflow tests pass and existing tests build/run.
 
-- [x] Task 4: Update spec notes/status and run full suite.
-  - Acceptance: all `tests/*.sh` pass; build clean; spec reflects implemented behavior.
-  - Verification: `for t in tests/*.sh; do sh "$t"; done`; `git diff --check`.
-  - Files: `spec/SPEC-sixel-scrollback.md`, `tasks/todo.md`.
-  - Scope: Small.
+### Phase 3: Height, Alt Screen, Safety
+
+- [x] Task 4: Implement Alacritty-aligned height grow/shrink semantics on top of
+  the reflowed primary list, including combined width+height changes.
+  - Acceptance: grow reveals newest history at top with bottom/cursor pinned;
+  shrink keeps cursor visible and retains moved lines in scrollback.
+  - Verify: height sections of `tests/reflow-check.sh` pass; `make`.
+  - Files: `st.c`
+
+- [x] Task 5: Keep alt screen on legacy resize while reflowing inactive primary
+  and history; preserve saved cursor bounds, clear selection, and clear sixel
+  before line mutation.
+  - Acceptance: alt clips/pads unchanged, exiting alt reveals reflowed primary,
+  images cleared safely, extreme 1x1/1xN/Nx1 resizes are stable.
+  - Verify: alt/sixel/edge sections of `tests/reflow-check.sh` pass; `make`.
+  - Files: `st.c`, `x.c`
 
 ### Checkpoint: Complete
 
-- [x] All acceptance criteria met; ready for review.
+- [x] `make clean && make` succeeds.
+- [x] Full `tests/*.sh` suite passes.
+- [x] Spec status updated; plan/todo checkboxes completed; clean `git diff --stat`.
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Dangling `Line` pointers after resize or history recycle | High | Clear images on resize; clear anchored images when lines are recycled/erased. |
-| Missing viewport draw in scrollback | Medium | Always build `TLINE` viewport array and call `xsixel_draw` on every draw path. |
-| Over-clearing images on partial scroll | Medium | Clear only lines actually leaving/recycled; preserve outside-region anchors. |
+| Dangling sixel anchors after line moves/frees | Crash/use-after-free | Call `xsixel_clear_all()` before mutating any line buffer; clear in `x.c` resize ordering too. |
+| Wide pair split or stale wrap padding | Corrupt cells/render | Flatten by logical glyph pairs, discard only layout padding, emit blanks when pair crosses edge. |
+| History ring corruption/cursor mismatch | Lost lines/wrong scrollback | Rebuild ring explicitly from ordered reflowed lines; test wrap/unwrap and overflow. |
+| Alt active path mixes buffers/cursors | Wrong screen after exit alt | Use explicit primary/alt handling and test enter/exit alt after resize. |
+| Extreme dimensions cause OOB | Crash under 1 col/row | Clamp all layout loops and test repeated 1x1 and opposite extremes. |
 
 ## Open Questions
 
-None blocking; spec assumptions approved.
+None; behavior decisions were settled in the approved V7 spec.

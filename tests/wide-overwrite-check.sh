@@ -134,8 +134,8 @@ put(10, 10, RED, '快')
 move(10, 11)
 write(sgr(BLUE) + b'\x1b[K')
 
-# Row 11: resize will cut off the trailing half of the red wide glyph while
-# the green wide glyph remains valid.
+# Row 11: resize moves the red wide glyph pair to the next line with padding
+# in the last cell while the green wide glyph remains valid.
 put(11, 30, GREEN, '宽')
 put(11, 38, RED, '快')
 move(11, 0)
@@ -285,11 +285,14 @@ elif stage == 'shrink':
     width, height = g.width, g.height
     cw, ch = width // 39, height // 12
     bpp = len(data) // (width * height)
-    if not blank(data, width, bpp, cw, ch, 11, 38, BLUE):
-        fail('row 11: resize shrink left truncated wide glyph in last cell')
-    if ink(data, width, bpp, cw, ch, 11, 30, GREEN) == 0 and \
-       ink(data, width, bpp, cw, ch, 11, 31, GREEN) == 0:
-        fail('row 11: resize shrink erased a valid wide glyph')
+    if not blank(data, width, bpp, cw, ch, 10, 38, BLUE):
+        fail('row 10: resize shrink left orphan wide half in last cell')
+    if ink(data, width, bpp, cw, ch, 10, 30, GREEN) == 0 and \
+       ink(data, width, bpp, cw, ch, 10, 31, GREEN) == 0:
+        fail('row 10: resize shrink erased a valid wide glyph')
+    if ink(data, width, bpp, cw, ch, 11, 0, RED) == 0 and \
+       ink(data, width, bpp, cw, ch, 11, 1, RED) == 0:
+        fail('row 11: resize shrink did not move wide glyph pair intact')
 else:
     raise SystemExit('unknown stage: ' + stage)
 PY

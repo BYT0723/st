@@ -182,6 +182,8 @@ static void xdamage_rect(int, int, int, int);
 static void xdamage_row(int);
 static void xinit(int, int);
 static void cresize(int, int);
+static int resize_pending;
+static struct timespec resize_deadline;
 static void xresize(int, int);
 static void xhints(void);
 static int xloadcolor(int, const char *, Color *);
@@ -985,7 +987,7 @@ static const struct {
     {"bottom-left", -1, 1}, {"bottom", 0, 1},  {"bottom-right", 1, 1},
 };
 
-void cresize(int width, int height) {
+static void cresize_layout(int width, int height) {
   int col, row, align_x = 0, align_y = 0;
   size_t i;
 
@@ -1025,6 +1027,10 @@ void cresize(int width, int height) {
 
   tresize(col, row);
   xresize(col, row);
+}
+
+void cresize(int width, int height) {
+  cresize_layout(width, height);
   ttyresize(win.tw, win.th);
 }
 
@@ -3956,7 +3962,14 @@ void resize(XEvent *e) {
   if (e->xconfigure.width == win.w && e->xconfigure.height == win.h)
     return;
 
-  cresize(e->xconfigure.width, e->xconfigure.height);
+  cresize_layout(e->xconfigure.width, e->xconfigure.height);
+  clock_gettime(CLOCK_MONOTONIC, &resize_deadline);
+  resize_deadline.tv_nsec += 100000000L;
+  if (resize_deadline.tv_nsec >= 1000000000L) {
+    resize_deadline.tv_sec++;
+    resize_deadline.tv_nsec -= 1000000000L;
+  }
+  resize_pending = 1;
 }
 
 void run(void) {
@@ -4007,6 +4020,16 @@ void run(void) {
         timeout = oto;
     }
 
+    if (resize_pending) {
+      double rem;
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      rem = TIMEDIFF(resize_deadline, now);
+      if (rem <= 0)
+        timeout = 0;
+      else if (timeout < 0 || rem < timeout)
+        timeout = rem;
+    }
+
     seltv.tv_sec = timeout / 1E3;
     seltv.tv_nsec = 1E6 * (timeout - 1E3 * seltv.tv_sec);
     tv = timeout >= 0 ? &seltv : NULL;
@@ -4036,6 +4059,11 @@ void run(void) {
 
     if (osc52expired())
       osc52finish(1);
+
+    if (resize_pending && TIMEDIFF(now, resize_deadline) >= 0) {
+      ttyresize(win.tw, win.th);
+      resize_pending = 0;
+    }
 
     syncing = tsyncout();
     if (wassyncing && !syncing)
