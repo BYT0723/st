@@ -1038,6 +1038,27 @@ if winch_count() != base + 1:
 stop(p)
 print('PASS: rapid resize debounces shell resize notifications')
 
+# J. A burst of resized-away-and-back events must still repaint the final view.
+p, w = launch('reuse', 'burst', 30, 8)
+g, data = grab(w)
+cw, ch = g.width // 30, g.height // 8
+bpp = len(data) // (g.width * g.height)
+defbg = cell_bg(data, g.width, bpp, cw, ch, 7, 29)
+for _ in range(50):
+    w.configure(width=24 * cw, height=8 * ch)
+    w.configure(width=30 * cw, height=8 * ch)
+disp.sync()
+time.sleep(0.4)
+g, data = grab(w)
+cw, ch = g.width // 30, g.height // 8
+bpp = len(data) // (g.width * g.height)
+for r in range(8):
+    check_bg(data, g.width, bpp, cw, ch, r, 0, r + 4, 'burst final row')
+    check_bg(data, g.width, bpp, cw, ch, r, 17, r + 4, 'burst final wide')
+    check_default(data, g.width, bpp, cw, ch, r, 29, defbg, 'burst final tail')
+stop(p)
+print('PASS: burst resizes repaint the final view')
+
 PY
 
 python3 "$WORK/driver_extra.py" "$BIN" "$WORK"

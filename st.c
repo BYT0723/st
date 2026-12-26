@@ -3401,9 +3401,18 @@ static void rblank(Glyph *g) {
   g->bg = defaultbg;
 }
 
+/* All live rows share one allocation capacity, rounded up so small width
+ * changes during a drag need no per-row reallocation. */
+#define ROWCAP_STEP 32
+static int rowcap;
+
+static int rcapfor(int col) {
+  return ((col + ROWCAP_STEP - 1) / ROWCAP_STEP) * ROWCAP_STEP;
+}
+
 static Line rnewrow(int col) {
-  int x;
-  Line line = xmalloc((size_t)col * sizeof(Glyph));
+  int x, cap = col > rowcap ? col : rowcap;
+  Line line = xmalloc((size_t)cap * sizeof(Glyph));
 
   for (x = 0; x < col; x++)
     rblank(&line[x]);
@@ -3453,7 +3462,7 @@ static void rrow_add(RRows *rr, Line line) {
 }
 
 static Line *rlegacy_resize(Line *old, int oldcol, int oldrow, int col, int row,
-                            TCursor *cur) {
+                            TCursor *cur, int capgrew) {
   int i, j, shift, keep, outn;
   Line *na, line;
 
@@ -3464,7 +3473,9 @@ static Line *rlegacy_resize(Line *old, int oldcol, int oldrow, int col, int row,
   na = xmalloc((size_t)row * sizeof(Line));
   outn = 0;
   for (i = shift; i < shift + keep; i++) {
-    line = xrealloc(old[i], (size_t)col * sizeof(Glyph));
+    line = old[i];
+    if (capgrew)
+      line = xrealloc(line, (size_t)rowcap * sizeof(Glyph));
     for (j = oldcol; j < col; j++)
       tblankcell(&line[j], &term.c.attr);
     if (col < oldcol && (line[col - 1].mode & ATTR_WIDE))
@@ -3476,7 +3487,7 @@ static Line *rlegacy_resize(Line *old, int oldcol, int oldrow, int col, int row,
       free(old[i]);
   free(old);
   while (outn < row) {
-    line = xmalloc((size_t)col * sizeof(Glyph));
+    line = xmalloc((size_t)rowcap * sizeof(Glyph));
     for (j = 0; j < col; j++)
       tblankcell(&line[j], &term.c.attr);
     na[outn++] = line;
@@ -3496,7 +3507,7 @@ void tresize(int col, int row) {
   int cur_line_ok = 0, view_line_ok = 0;
   int new_cursor_row = -1, new_cursor_col = -1, new_view_row = -1;
   int N, C, X, mid_start, mid_actual, final_start, screen_actual;
-  int newhist, new_scr, cursor_y, oldscr;
+  int newhist, new_scr, cursor_y, oldscr, capgrew = 0;
   int nrows;
   size_t line_start = 0, lstart;
   int line_open = 0, len, x, r, combined;
@@ -3513,6 +3524,7 @@ void tresize(int col, int row) {
   }
 
   if (oldrow == 0 || oldcol == 0) {
+    rowcap = rcapfor(col);
     term.line = xmalloc((size_t)row * sizeof(Line));
     term.alt = xmalloc((size_t)row * sizeof(Line));
     for (i = 0; i < row; i++) {
@@ -3568,9 +3580,45 @@ void tresize(int col, int row) {
   if (oldscr > histcount)
     oldscr = histcount;
 
+  if (col > rowcap) {
+    rowcap = rcapfor(col);
+    capgrew = 1;
+  }
   blankrow = rnewrow(oldcol > col ? oldcol : col);
   memset(&f, 0, sizeof(f));
+  memset(&rr, 0, sizeof(rr));
   combined = histcount + oldrow;
+
+  if (col == oldcol) {
+    /* Width unchanged: rows need no reflow, just repoint them. */
+    rr.rows = xmalloc((size_t)combined * sizeof(Line));
+    rr.caprows = rr.nrows = combined;
+    for (i = 0; i < histcount; i++) {
+      int slot = (term.histi - histcount + 1 + i + HISTSIZE) % HISTSIZE;
+      rr.rows[i] = term.hist[slot];
+      term.hist[slot] = NULL;
+    }
+    for (i = 0; i < oldrow; i++) {
+      rr.rows[histcount + i] = old_primary[i];
+      old_primary[i] = NULL;
+    }
+    new_cursor_row = histcount + pcy;
+    new_cursor_col = pcx;
+    if (oldwrap) {
+      Glyph *cg = &rr.rows[histcount + pcy][pcx];
+      int at_edge = col == 1 || pcx == col - 1 ||
+                    ((cg->mode & ATTR_WIDE) && pcx == col - 2);
+      if (at_edge) {
+        new_cursor_wrap = 1;
+      } else {
+        new_cursor_col += (cg->mode & ATTR_WIDE) ? 2 : 1;
+        if (new_cursor_col >= col)
+          new_cursor_col = col - 1;
+      }
+    }
+    if (!alt_active && oldscr > 0)
+      new_view_row = histcount - oldscr;
+  } else
   for (r = 0; r < combined; r++) {
     Line *srcslot;
     int fresh_line, is_wrapped;
@@ -3631,12 +3679,11 @@ void tresize(int col, int row) {
       int xx, tailn = (col < oldcol ? col : oldcol) - len;
       Line rline = rowp;
 
-      if (col != oldcol) {
-        rline = xrealloc(rline, (size_t)col * sizeof(Glyph));
-        if (col > oldcol)
-          memcpy(&rline[oldcol], blankrow,
-                 (size_t)(col - oldcol) * sizeof(Glyph));
-      }
+      if (capgrew)
+        rline = xrealloc(rline, (size_t)rowcap * sizeof(Glyph));
+      if (col > oldcol)
+        memcpy(&rline[oldcol], blankrow,
+               (size_t)(col - oldcol) * sizeof(Glyph));
       *srcslot = NULL;
       for (xx = 0; xx < len;) {
         Glyph *cg = &rline[xx];
@@ -3717,7 +3764,6 @@ void tresize(int col, int row) {
   if (line_open)
     rflat_endline(&f, line_start);
 
-  memset(&rr, 0, sizeof(rr));
   for (i = 0; i < f.nlines; i++) {
     size_t off = f.lines[i].off;
     int s = f.lines[i].len;
@@ -3945,7 +3991,7 @@ void tresize(int col, int row) {
     newscr[i] = rnewrow(col);
 
   /* Alternate screen keeps the old truncate/pad resize behavior. */
-  newalt = rlegacy_resize(old_alt_buf, oldcol, oldrow, col, row, ac);
+  newalt = rlegacy_resize(old_alt_buf, oldcol, oldrow, col, row, ac, capgrew);
 
   /* Discard unplaced reflow rows and temporary buffers. */
   for (i = 0; i < rr.nrows; i++) {

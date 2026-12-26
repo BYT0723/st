@@ -184,7 +184,7 @@ static void xdamage_rect(int, int, int, int);
 static void xdamage_row(int);
 static void xinit(int, int);
 static void cresize(int, int);
-static int resize_pending;
+static int resize_pending, resize_dirty, resize_w, resize_h;
 static struct timespec resize_deadline;
 static void xresize(int, int);
 static void xhints(void);
@@ -3324,7 +3324,10 @@ void xximspot(int x, int y) {
   XSetICValues(xw.ime.xic, XNPreeditAttributes, xw.ime.spotlist, NULL);
 }
 
-void expose(XEvent *ev) { redraw(); }
+void expose(XEvent *ev) {
+  if (!resize_dirty)
+    redraw();
+}
 
 void visibility(XEvent *ev) {
   XVisibilityEvent *e = &ev->xvisibility;
@@ -3961,10 +3964,15 @@ void cmessage(XEvent *e) {
 }
 
 void resize(XEvent *e) {
-  if (e->xconfigure.width == win.w && e->xconfigure.height == win.h)
+  int w = e->xconfigure.width, h = e->xconfigure.height;
+
+  if (w == (resize_dirty ? resize_w : win.w) &&
+      h == (resize_dirty ? resize_h : win.h))
     return;
 
-  cresize_layout(e->xconfigure.width, e->xconfigure.height);
+  resize_w = w;
+  resize_h = h;
+  resize_dirty = 1;
   clock_gettime(CLOCK_MONOTONIC, &resize_deadline);
   resize_deadline.tv_nsec += RESIZE_DEBOUNCE_MS * 1000000L;
   if (resize_deadline.tv_nsec >= 1000000000L) {
@@ -4061,6 +4069,11 @@ void run(void) {
 
     if (osc52expired())
       osc52finish(1);
+
+    if (resize_dirty) {
+      resize_dirty = 0;
+      cresize_layout(resize_w, resize_h);
+    }
 
     if (resize_pending && TIMEDIFF(now, resize_deadline) >= 0) {
       ttyresize(win.tw, win.th);
